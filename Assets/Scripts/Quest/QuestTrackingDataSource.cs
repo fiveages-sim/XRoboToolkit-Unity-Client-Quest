@@ -18,11 +18,13 @@ public class QuestTrackingDataSource : MonoBehaviour
     public OVRControllerVisual leftControllerVisual;
     public OVRControllerVisual rightControllerVisual;
 
+    private const float RecoverHapticSeconds = 0.5f;
+    private const float RecoverHapticFrequency = 0.4f;
+    private const float RecoverHapticAmplitude = 0.55f;
+
     private Transform _trackingSpace;
-    private Pose _lastValidLeftPose = Pose.identity;
-    private Pose _lastValidRightPose = Pose.identity;
-    private bool _hasLastValidLeft;
-    private bool _hasLastValidRight;
+    private float _leftHapticUntil = -1f;
+    private float _rightHapticUntil = -1f;
 
     private Transform TrackingSpace
     {
@@ -81,8 +83,8 @@ public class QuestTrackingDataSource : MonoBehaviour
 
     /// <summary>
     /// World-space controller pose from OVRInput LTouch/RTouch (same source as stick axes).
-    /// When PositionValid is false, hold the last valid pose (avoids republishing junk /
-    /// stale jumps that ATM treats as live absolute tracking).
+    /// Caller must gate on <see cref="IsControllerActive"/> — invalid samples are not held
+    /// as live absolute teleop (Pico: no pose ⇒ no stick).
     /// Avoid Controller.TryGetPose / OVRControllerVisual for the teleop JSON path.
     /// </summary>
     public Pose GetControllerPose(Handedness handedness)
@@ -90,30 +92,7 @@ public class QuestTrackingDataSource : MonoBehaviour
         var controller = handedness == Handedness.Left
             ? OVRInput.Controller.LTouch
             : OVRInput.Controller.RTouch;
-
-        bool valid = OVRInput.GetControllerPositionValid(controller);
-        Pose pose = SampleOvrWorldPose(controller);
-
-        if (handedness == Handedness.Left)
-        {
-            if (valid)
-            {
-                _lastValidLeftPose = pose;
-                _hasLastValidLeft = true;
-                return pose;
-            }
-
-            return _hasLastValidLeft ? _lastValidLeftPose : pose;
-        }
-
-        if (valid)
-        {
-            _lastValidRightPose = pose;
-            _hasLastValidRight = true;
-            return pose;
-        }
-
-        return _hasLastValidRight ? _lastValidRightPose : pose;
+        return SampleOvrWorldPose(controller);
     }
 
     private Pose SampleOvrWorldPose(OVRInput.Controller controller)
@@ -131,7 +110,7 @@ public class QuestTrackingDataSource : MonoBehaviour
     }
 
     /// <summary>
-    /// Checks if the specified controller is currently active and tracking
+    /// True when Meta reports a valid tracked position (Pico-style "has pose" gate).
     /// </summary>
     public bool IsControllerActive(Handedness handedness)
     {
@@ -139,6 +118,53 @@ public class QuestTrackingDataSource : MonoBehaviour
             ? OVRInput.Controller.LTouch
             : OVRInput.Controller.RTouch;
         return OVRInput.GetControllerPositionValid(controller);
+    }
+
+    /// <summary>
+    /// Short confirmation buzz (0.5s) as soon as tracking recovers (table → pick up).
+    /// </summary>
+    public void PulseRecoverHaptic(Handedness handedness)
+    {
+        float until = Time.unscaledTime + RecoverHapticSeconds;
+        if (handedness == Handedness.Left)
+        {
+            _leftHapticUntil = until;
+        }
+        else
+        {
+            _rightHapticUntil = until;
+        }
+    }
+
+    private void Update()
+    {
+        ApplyRecoverHaptic(OVRInput.Controller.LTouch, ref _leftHapticUntil);
+        ApplyRecoverHaptic(OVRInput.Controller.RTouch, ref _rightHapticUntil);
+    }
+
+    private static void ApplyRecoverHaptic(OVRInput.Controller controller, ref float until)
+    {
+        if (until < 0f)
+        {
+            return;
+        }
+
+        if (Time.unscaledTime >= until)
+        {
+            OVRInput.SetControllerVibration(0f, 0f, controller);
+            until = -1f;
+            return;
+        }
+
+        OVRInput.SetControllerVibration(RecoverHapticFrequency, RecoverHapticAmplitude, controller);
+    }
+
+    private void OnDisable()
+    {
+        OVRInput.SetControllerVibration(0f, 0f, OVRInput.Controller.LTouch);
+        OVRInput.SetControllerVibration(0f, 0f, OVRInput.Controller.RTouch);
+        _leftHapticUntil = -1f;
+        _rightHapticUntil = -1f;
     }
 
     /// <summary>

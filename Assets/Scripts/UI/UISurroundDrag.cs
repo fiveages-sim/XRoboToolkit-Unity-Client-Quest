@@ -23,13 +23,27 @@ public class UISurroundDrag : MonoBehaviour, IPointerDownHandler, IPointerUpHand
     private OVRInput.Controller _dragController = OVRInput.Controller.RTouch;
 
     /// <summary>
-    /// One-shot head snap for cold start / first load. Do not remove.
+    /// One-shot head snap for cold start / first load. Slightly below eye height,
+    /// yaw-aligned to headset (no pitch). Do not remove.
     /// </summary>
     private void Awake()
     {
         if (Camera.main != null && Target != null)
         {
-            Target.transform.position = Camera.main.transform.position;
+            var cam = Camera.main.transform;
+            var flatFwd = Vector3.ProjectOnPlane(cam.forward, Vector3.up);
+            if (flatFwd.sqrMagnitude < 1e-6f)
+            {
+                flatFwd = Vector3.forward;
+            }
+            else
+            {
+                flatFwd.Normalize();
+            }
+
+            // Slightly below headset so the panel sits nearer visual center with UIOperate offset.
+            Target.position = cam.position + Vector3.down * 0.5f;
+            Target.rotation = Quaternion.LookRotation(flatFwd, Vector3.up);
         }
 
         if (Target != null)

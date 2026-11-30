@@ -47,6 +47,12 @@ namespace Robot
         private bool _lastPublishedFocus = true;
         private bool _forceFullPublish = true;
 
+        // Per-side Meta PositionValid edge (Pico: no pose ⇒ no stick).
+        private bool _hadValidLeftController;
+        private bool _hadValidRightController;
+        private bool _leftValidStateInited;
+        private bool _rightValidStateInited;
+
         // Lightweight on-device counters (log every ~2s) so probe vs source is debuggable.
         private float _gateLogDeadline;
         private int _gateSamples;
@@ -142,7 +148,6 @@ namespace Robot
             try
             {
                 _gateSamples++;
-                bool force = _forceFullPublish || !omitUnchangedSources;
                 bool focus = Application.isFocused;
                 int inputDevice = GetActiveInputDevice();
 
@@ -157,6 +162,7 @@ namespace Robot
                 bool controllerEnabled = ControllerOn;
                 if (controllerEnabled)
                 {
+                    // May ResetPublishGate on PositionValid edge (regain/lose tracking).
                     controllerFp = FillLeftRightControllerJsonData();
                 }
 
@@ -180,6 +186,9 @@ namespace Robot
                 {
                     _handJsonReady = false;
                 }
+
+                // Evaluate after controller fill so valid-edge ResetPublishGate applies same frame.
+                bool force = _forceFullPublish || !omitUnchangedSources;
 
                 bool includeHead = headEnabled &&
                                    (force || headFp != _lastPublishedHeadFp);
@@ -220,6 +229,9 @@ namespace Robot
 
                 if (includeController)
                 {
+                    // Pico-style: only sides present in _controllerDataJson are sent.
+                    // Empty Controller {} is still published on lose-tracking edges so PC
+                    // can drop stale sides; never emit left/right with null pose.
                     totalData["Controller"] = _controllerDataJson;
                     _lastPublishedControllerFp = controllerFp;
                 }
@@ -384,32 +396,114 @@ namespace Robot
         }
 
         /// <summary>
-        /// Fills pose + buttons/axes from the same OVRInput LTouch/RTouch source.
+        /// Fills one controller side only when Meta PositionValid (pose string always present).
+        /// Invalid sides are omitted from Controller JSON (Pico: no data ⇒ do not send;
+        /// never emit null pose — fa-py requires pose string).
         /// </summary>
         private ulong FillControllerJson(Handedness handedness, ref JsonData json)
         {
             ulong fp = FillControllerButtons(handedness, ref json);
-
             Pose pose = questTrackingDataSource.GetControllerPose(handedness);
             var position = pose.position;
             var rotation = pose.rotation;
             ConvertHandedness(ref position, ref rotation);
             json["pose"] = GetPoseStr(position, rotation);
+            // Drop Quest-only status if a prior build added it (keep Pico-shaped payload).
+            if (json.ContainsKey("status"))
+            {
+                json.Remove("status");
+            }
+
             fp = MixPoseContentFp(fp, position, rotation);
             return fp;
         }
 
+        private void HandleControllerValidEdge(Handedness handedness, bool valid)
+        {
+            bool isLeft = handedness == Handedness.Left;
+            bool inited = isLeft ? _leftValidStateInited : _rightValidStateInited;
+            if (!inited)
+            {
+                if (isLeft)
+                {
+                    _hadValidLeftController = valid;
+                    _leftValidStateInited = true;
+                }
+                else
+                {
+                    _hadValidRightController = valid;
+                    _rightValidStateInited = true;
+                }
+
+                return;
+            }
+
+            bool wasValid = isLeft ? _hadValidLeftController : _hadValidRightController;
+            if (wasValid != valid)
+            {
+                // Force a Tracking packet on lose/regain so PC drops or refreshes that side.
+                ResetPublishGate();
+            }
+
+            if (!wasValid && valid && questTrackingDataSource != null)
+            {
+                // Auto-resume live pose/stick publish without Connect/Reconnect.
+                questTrackingDataSource.PulseRecoverHaptic(handedness);
+            }
+
+            if (isLeft)
+            {
+                _hadValidLeftController = valid;
+            }
+            else
+            {
+                _hadValidRightController = valid;
+            }
+        }
+
         /// <summary>
-        /// Fills left/right controller JSON; returns combined content fingerprint.
+        /// Builds Controller left/right. Invalid side keys are removed (not sent as null/empty pose).
+        /// If both invalid, Controller object is empty and Get() still may publish on edge via gate.
         /// </summary>
         private ulong FillLeftRightControllerJsonData()
         {
             ulong fp = 14695981039346656037UL;
-            fp = MixContentFp(fp, FillControllerJson(Handedness.Left, ref _leftControllerJson));
-            _controllerDataJson["left"] = _leftControllerJson;
 
-            fp = MixContentFp(fp, FillControllerJson(Handedness.Right, ref _rightControllerJson));
-            _controllerDataJson["right"] = _rightControllerJson;
+            bool leftValid = questTrackingDataSource != null &&
+                             questTrackingDataSource.IsControllerActive(Handedness.Left);
+            HandleControllerValidEdge(Handedness.Left, leftValid);
+            if (leftValid)
+            {
+                fp = MixContentFp(fp, FillControllerJson(Handedness.Left, ref _leftControllerJson));
+                _controllerDataJson["left"] = _leftControllerJson;
+            }
+            else
+            {
+                if (_controllerDataJson.ContainsKey("left"))
+                {
+                    _controllerDataJson.Remove("left");
+                }
+
+                fp = MixContentFp(fp, 1L); // absent left
+            }
+
+            bool rightValid = questTrackingDataSource != null &&
+                              questTrackingDataSource.IsControllerActive(Handedness.Right);
+            HandleControllerValidEdge(Handedness.Right, rightValid);
+            if (rightValid)
+            {
+                fp = MixContentFp(fp, FillControllerJson(Handedness.Right, ref _rightControllerJson));
+                _controllerDataJson["right"] = _rightControllerJson;
+            }
+            else
+            {
+                if (_controllerDataJson.ContainsKey("right"))
+                {
+                    _controllerDataJson.Remove("right");
+                }
+
+                fp = MixContentFp(fp, 2L); // absent right
+            }
 
             return fp;
         }
