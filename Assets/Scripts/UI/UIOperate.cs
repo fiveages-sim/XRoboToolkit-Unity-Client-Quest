@@ -8,7 +8,6 @@ using Robot.Conf;
 using UnityEngine;
 using UnityEngine.Android;
 using UnityEngine.InputSystem;
-using UnityEngine.Serialization;
 using UnityEngine.UI;
 
 public class UIOperate : MonoBehaviour
@@ -24,16 +23,12 @@ public class UIOperate : MonoBehaviour
     public Text SN;
     public Text LocalIP;
     public Text TargetIP;
-    public Text TrackNum;
     public Toggle HeadTog;
     public Toggle ControllerTog;
     public Toggle HandTrackingTog;
     public Toggle SendTog;
     public Toggle AcontrolerTog;
-    public Dropdown bodyModeDrop;
     public TcpHandler TcpHandler;
-    public Text BodyInfo;
-    public Toggle HighAccuracy;
     public Text Version;
     public Button ReconnectBtn;
     public Toggle NetshareTog;
@@ -63,17 +58,12 @@ public class UIOperate : MonoBehaviour
             Simulator.SetActive(true);
         }
 #endif
-        // ReconnectBtn.gameObject.SetActive(false);
-
-        // bodyModeDrop.onValueChanged.AddListener(OnBodyModeDrop);
         HeadTog.onValueChanged.AddListener(OnHeadTog);
         ControllerTog.onValueChanged.AddListener(OnControllerTog);
         HandTrackingTog.onValueChanged.AddListener(OnHandTrackingTog);
 
         SendTog.onValueChanged.AddListener(OnSendTog);
         Version.text = "v: " + Application.version;
-        // HighAccuracy.gameObject.SetActive(bodyModeDrop.value > 0);
-        // HighAccuracy.onValueChanged.AddListener(OnHighAccuracy);
         ReconnectBtn.onClick.AddListener(OnReconnectBtn);
 
         // Prefer USB (adb reverse): always available on Quest (unlike Pico enterprise tether).
@@ -342,53 +332,6 @@ public class UIOperate : MonoBehaviour
         IpInputDialog.SetActive(true);
     }
 
-    private void OnBodyModeDrop(int index)
-    {
-        // TODO
-        
-        // TrackingData.TrackingType tType = (TrackingData.TrackingType)bodyModeDrop.value;
-        // int res = 0;
-        // bool support = false;
-
-        // TODO: body tracking in Quest
-        // MotionTrackerMode trackingMode = PXR_MotionTracking.GetMotionTrackerMode();
-        // if (tType == TrackingData.TrackingType.Body)
-        // {
-        //     if (trackingMode != MotionTrackerMode.BodyTracking)
-        //     {
-        //         res = PXR_MotionTracking.CheckMotionTrackerModeAndNumber(MotionTrackerMode.BodyTracking,
-        //             MotionTrackerNum.TWO);
-        //     }
-        //
-        //     PXR_MotionTracking.GetBodyTrackingSupported(ref support);
-        // }
-        // else if (tType == TrackingData.TrackingType.Motion)
-        // {
-        //     if (trackingMode != MotionTrackerMode.MotionTracking)
-        //     {
-        //         res = PXR_MotionTracking.CheckMotionTrackerModeAndNumber(MotionTrackerMode.MotionTracking,
-        //             MotionTrackerNum.ONE);
-        //     }
-        //
-        //     support = true;
-        // }
-
-        // if (!support || res != 0)
-        // {
-        //     BodyInfo.text = "Tracker exception, please connect to calibrate tracker!";
-        //     BodyInfo.color = Color.red;
-        //
-        //     bodyModeDrop.SetValueWithoutNotify(0);
-        //     return;
-        // }
-        //
-        // BodyInfo.color = Color.white;
-        // BodyInfo.text = "Tracker detection is normal!";
-        //
-        // UpdateBodyTracking();
-    }
-
-
     public void OnOpenCameraOperate()
     {
         if (CameraObj != null)
@@ -499,54 +442,6 @@ public class UIOperate : MonoBehaviour
         {
             FPSDisplay.Reset();
         }
-    }
-
-    private void OnHighAccuracy(bool on)
-    {
-        UpdateBodyTracking();
-    }
-
-    private void UpdateBodyTracking()
-    {
-        TrackingData.TrackingType tType = (TrackingData.TrackingType)bodyModeDrop.value;
-        HighAccuracy.gameObject.SetActive(bodyModeDrop.value > 0);
-        Debug.Log("UpdateBodyTracking " + tType);
-        TrackNum.text = "";
-        // TODO: Update for Quest
-        // // Set bone length
-        // BodyTrackingBoneLength boneLength = new BodyTrackingBoneLength();
-        // if (bodyModeDrop.value <= 0)
-        // {
-        //     int ret = PXR_MotionTracking.StopBodyTracking();
-        //     BodyInfo.text = "BodyTracking close";
-        // }
-        // else
-        // {
-        //     MotionTrackerConnectState state = new MotionTrackerConnectState();
-        //     PXR_MotionTracking.GetMotionTrackerConnectStateWithSN(ref state);
-        //     //  PXR_MotionTracking.GetMotionTrackerConnectStateWithSN(ref state);
-        //     TrackNum.text = "TrackerNum:" + state.trackerSum;
-        //
-        //     if (tType == TrackingData.TrackingType.Body)
-        //     {
-        //         BodyTrackingMode mode = BodyTrackingMode.BTM_FULL_BODY_LOW;
-        //         if (HighAccuracy.isOn)
-        //         {
-        //             mode = BodyTrackingMode.BTM_FULL_BODY_HIGH;
-        //         }
-        //
-        //         // Enable full body motion capture default mode
-        //         int ret = PXR_MotionTracking.StartBodyTracking(mode, boneLength);
-        //         BodyInfo.text = "Start BodyTracking " + ret;
-        //         Debug.Log(" UpdateBodyTracking :" + ret + " trackerSum:" + state.trackerSum);
-        //     }
-        //     else if (tType == TrackingData.TrackingType.Motion)
-        //     {
-        //         BodyInfo.text = "Start MotionTracking";
-        //     }
-        // }
-
-        TrackingData.SetTrackingType(tType);
     }
 
     private float _lastTime = 0;

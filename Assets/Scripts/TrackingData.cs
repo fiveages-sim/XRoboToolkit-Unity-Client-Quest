@@ -9,10 +9,7 @@ namespace Robot
         public static bool HeadOn { get; private set; }
         public static bool ControllerOn { get; private set; }
         public static bool HandTrackingOn { get; private set; }
-        public static TrackingType TrackingTypeValue { get; private set; }
 
-        private JsonData _motionTrackingJson = new JsonData();
-        private JsonData _bodyTrackingJson = new JsonData();
         private JsonData _controllerDataJson = new JsonData();
         private JsonData _leftControllerJson = new JsonData();
         private JsonData _rightControllerJson = new JsonData();
@@ -102,22 +99,9 @@ namespace Robot
             HandTrackingOn = on;
         }
 
-        /// <summary>
-        /// Sets the current tracking type (None, Body, Motion)
-        /// </summary>
-        /// <param name="trackingType">The tracking type to set</param>
-        public static void SetTrackingType(TrackingType trackingType)
-        {
-            TrackingTypeValue = trackingType;
-        }
-
         public static bool HasTracking
         {
-            get
-            {
-                return (HeadOn || ControllerOn || HandTrackingOn ||
-                        TrackingTypeValue > TrackingType.None);
-            }
+            get { return HeadOn || ControllerOn || HandTrackingOn; }
         }
 
         /// <summary>
@@ -250,11 +234,6 @@ namespace Robot
                 {
                     totalData.Remove("Hand");
                 }
-
-                if (totalData.ContainsKey("Body"))
-                    totalData.Remove("Body");
-                if (totalData.ContainsKey("Motion"))
-                    totalData.Remove("Motion");
 
                 _lastPublishedFocus = focus;
                 _lastPublishedInput = inputDevice;
@@ -777,16 +756,6 @@ namespace Robot
             Non = 0,
             Controller = 1,
             Hand = 2
-        }
-
-        public enum TrackingType
-        {
-            None = 0,
-
-            // Body and Motion tracking would require OpenXR extensions
-            // Keeping enum for compatibility but functionality removed
-            Body = 1,
-            Motion = 2
         }
     }
 }
