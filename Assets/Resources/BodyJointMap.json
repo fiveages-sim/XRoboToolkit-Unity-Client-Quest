@@ -1,0 +1,29 @@
+{
+  "picoRoleCount": 24,
+  "entries": [
+    { "picoRole": 0,  "picoName": "Pelvis",         "metaBone": "Body_Hips" },
+    { "picoRole": 1,  "picoName": "LEFT_HIP",       "metaBone": "FullBody_LeftUpperLeg" },
+    { "picoRole": 2,  "picoName": "RIGHT_HIP",      "metaBone": "FullBody_RightUpperLeg" },
+    { "picoRole": 3,  "picoName": "SPINE1",         "metaBone": "Body_SpineLower" },
+    { "picoRole": 4,  "picoName": "LEFT_KNEE",      "metaBone": "FullBody_LeftLowerLeg" },
+    { "picoRole": 5,  "picoName": "RIGHT_KNEE",     "metaBone": "FullBody_RightLowerLeg" },
+    { "picoRole": 6,  "picoName": "SPINE2",         "metaBone": "Body_SpineMiddle" },
+    { "picoRole": 7,  "picoName": "LEFT_ANKLE",     "metaBone": "FullBody_LeftFootAnkle" },
+    { "picoRole": 8,  "picoName": "RIGHT_ANKLE",    "metaBone": "FullBody_RightFootAnkle" },
+    { "picoRole": 9,  "picoName": "SPINE3",         "metaBone": "Body_SpineUpper" },
+    { "picoRole": 10, "picoName": "LEFT_FOOT",      "metaBone": "FullBody_LeftFootBall" },
+    { "picoRole": 11, "picoName": "RIGHT_FOOT",     "metaBone": "FullBody_RightFootBall" },
+    { "picoRole": 12, "picoName": "NECK",           "metaBone": "Body_Neck" },
+    { "picoRole": 13, "picoName": "LEFT_COLLAR",    "metaBone": "Body_LeftShoulder" },
+    { "picoRole": 14, "picoName": "RIGHT_COLLAR",   "metaBone": "Body_RightShoulder" },
+    { "picoRole": 15, "picoName": "HEAD",           "metaBone": "Body_Head" },
+    { "picoRole": 16, "picoName": "LEFT_SHOULDER",  "metaBone": "Body_LeftArmUpper" },
+    { "picoRole": 17, "picoName": "RIGHT_SHOULDER", "metaBone": "Body_RightArmUpper" },
+    { "picoRole": 18, "picoName": "LEFT_ELBOW",     "metaBone": "Body_LeftArmLower" },
+    { "picoRole": 19, "picoName": "RIGHT_ELBOW",    "metaBone": "Body_RightArmLower" },
+    { "picoRole": 20, "picoName": "LEFT_WRIST",     "metaBone": "Body_LeftHandWrist" },
+    { "picoRole": 21, "picoName": "RIGHT_WRIST",    "metaBone": "Body_RightHandWrist" },
+    { "picoRole": 22, "picoName": "LEFT_HAND",      "metaBone": "Body_LeftHandPalm" },
+    { "picoRole": 23, "picoName": "RIGHT_HAND",     "metaBone": "Body_RightHandPalm" }
+  ]
+}

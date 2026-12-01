@@ -8,6 +8,7 @@ using Robot.Conf;
 using UnityEngine;
 using UnityEngine.Android;
 using UnityEngine.InputSystem;
+using UnityEngine.Serialization;
 using UnityEngine.UI;
 
 public class UIOperate : MonoBehaviour
@@ -23,12 +24,16 @@ public class UIOperate : MonoBehaviour
     public Text SN;
     public Text LocalIP;
     public Text TargetIP;
+    public Text TrackNum;
     public Toggle HeadTog;
     public Toggle ControllerTog;
     public Toggle HandTrackingTog;
     public Toggle SendTog;
     public Toggle AcontrolerTog;
+    public Dropdown bodyModeDrop;
     public TcpHandler TcpHandler;
+    public Text BodyInfo;
+    public Toggle HighAccuracy;
     public Text Version;
     public Button ReconnectBtn;
     public Toggle NetshareTog;
@@ -45,6 +50,8 @@ public class UIOperate : MonoBehaviour
     public Dropdown videoSourceDropdown;
 
     private float _nextAutoConnectTime;
+    private int _teleopHz = TrackingHzControls.DefaultHz;
+    private TrackingHzControls _hzControls;
 
     /// <summary>True when Prefer USB (adb reverse) is checked.</summary>
     public bool PreferUsbEnabled => NetshareTog != null && NetshareTog.isOn;
@@ -58,12 +65,32 @@ public class UIOperate : MonoBehaviour
             Simulator.SetActive(true);
         }
 #endif
+        // ReconnectBtn.gameObject.SetActive(false);
+
+        if (bodyModeDrop != null)
+        {
+            bodyModeDrop.onValueChanged.AddListener(OnBodyModeDrop);
+        }
+
         HeadTog.onValueChanged.AddListener(OnHeadTog);
         ControllerTog.onValueChanged.AddListener(OnControllerTog);
         HandTrackingTog.onValueChanged.AddListener(OnHandTrackingTog);
 
         SendTog.onValueChanged.AddListener(OnSendTog);
         Version.text = "v: " + Application.version;
+        if (HighAccuracy != null)
+        {
+            // Always visible; only meaningful when Body mode is Upper/Full.
+            HighAccuracy.gameObject.SetActive(true);
+            if (HighAccuracy.transform.parent != null)
+            {
+                HighAccuracy.transform.parent.gameObject.SetActive(true);
+            }
+
+            HighAccuracy.onValueChanged.AddListener(OnHighAccuracy);
+            RefreshHighAccuracyInteractable();
+        }
+
         ReconnectBtn.onClick.AddListener(OnReconnectBtn);
 
         // Prefer USB (adb reverse): always available on Quest (unlike Pico enterprise tether).
@@ -110,18 +137,102 @@ public class UIOperate : MonoBehaviour
             Debug.LogWarning("SendDataAction.action is null - input action not properly configured");
         }
 
-        // Pose sampling follows the headset display tick (TcpHandler samples in Update).
-        // Quest 3 / 3S support 120 Hz; requesting it raises the teleop ceiling from ~90.
-        ApplyDisplayFrequency(120f);
+        // Body row: only disable LayoutGroups so Edit-mode Pos/Size match Play.
+        ApplyBodyRowLayoutFix();
+
+        // TrackingPanel title: − / + teleop Hz (0–1000 step 50, default 200) → Head/Controller/Hand/Body.
+        ApplyTrackingHzControls();
+        TrackingData.SetTeleopSendHz(_teleopHz);
+        // Pico-style Immediate pose sample thread (can exceed display refresh).
+        QuestHighRateTrackingSampler.EnsureExists();
+        ApplyDisplayFrequency(_teleopHz);
+
+        // Apply initial body dropdown (None / Upper / Full).
+        if (bodyModeDrop != null)
+        {
+            UpdateBodyTracking();
+        }
+    }
+
+    private void ApplyBodyRowLayoutFix()
+    {
+        // Toggles lives under TrackingPanel in Main.unity.
+        Transform toggles = null;
+        if (bodyModeDrop != null)
+        {
+            // bodyModeDrop → … → Mode → Panel → Body → Toggles
+            Transform t = bodyModeDrop.transform;
+            while (t != null)
+            {
+                if (t.name == "Toggles")
+                {
+                    toggles = t;
+                    break;
+                }
+
+                t = t.parent;
+            }
+        }
+
+        if (toggles == null)
+        {
+            var panel = GameObject.Find("TrackingPanel");
+            if (panel != null)
+            {
+                toggles = panel.transform.Find("Toggles");
+            }
+        }
+
+        BodyRowLayoutFix.Apply(toggles);
+    }
+
+    private void ApplyTrackingHzControls()
+    {
+        Transform title = null;
+        var panel = GameObject.Find("TrackingPanel");
+        if (panel != null)
+        {
+            title = panel.transform.Find("Title");
+        }
+
+        _hzControls = TrackingHzControls.EnsureOnTitle(title, OnTeleopHzChanged);
+        if (_hzControls != null)
+        {
+            _teleopHz = _hzControls.CurrentHz;
+        }
+    }
+
+    private void OnTeleopHzChanged(int hz)
+    {
+        _teleopHz = hz;
+        TrackingData.SetTeleopSendHz(_teleopHz);
+        if (TcpHandler != null)
+        {
+            TcpHandler.ResetTrackingPublishGate();
+        }
+
+        ApplyDisplayFrequency(_teleopHz);
     }
 
     /// <summary>
-    /// Requests a headset display refresh rate. Teleop send rate is capped by this value
-    /// because tracking is published from Update. Falls back to the highest available
-    /// rate if the preferred value is unsupported.
+    /// Wires Hz panel → <see cref="TrackingData.TeleopSendHz"/> (Head/Controller/Hand/Body)
+    /// and raises Unity/XR tick ceiling. Display refresh may still top out at device max;
+    /// that no longer caps the teleop send target.
     /// </summary>
     private static void ApplyDisplayFrequency(float preferredHz)
     {
+        QualitySettings.vSyncCount = 0;
+        TrackingData.SetTeleopSendHz(Mathf.RoundToInt(preferredHz));
+
+        // 0 = every Update (uncapped teleop + uncapped targetFrameRate).
+        if (preferredHz <= 0.1f)
+        {
+            Application.targetFrameRate = -1;
+            Debug.Log("Teleop Hz set to 0 (send every Update, targetFrameRate uncapped).");
+            LogWindow.Info("Teleop Hz: 0 (uncapped)");
+            return;
+        }
+
         float[] available = null;
         try
         {
@@ -132,47 +243,73 @@ public class UIOperate : MonoBehaviour
             Debug.LogWarning($"OVRPlugin.systemDisplayFrequenciesAvailable failed: {e.Message}");
         }
 
+        // Pick highest available display ≤ preferred, else highest overall (no 120 hard cap
+        // on teleop — only on what the headset can refresh).
         float selected = preferredHz;
         if (available != null && available.Length > 0)
         {
             selected = available[0];
-            bool foundPreferred = false;
+            float bestAtOrBelow = -1f;
+            float bestOverall = available[0];
             for (int i = 0; i < available.Length; i++)
             {
                 float hz = available[i];
-                if (Mathf.Abs(hz - preferredHz) < 0.1f)
+                if (hz > bestOverall)
                 {
-                    selected = hz;
-                    foundPreferred = true;
-                    break;
+                    bestOverall = hz;
                 }
 
-                if (hz > selected)
+                if (hz <= preferredHz + 0.1f && hz > bestAtOrBelow)
                 {
-                    selected = hz;
+                    bestAtOrBelow = hz;
                 }
             }
 
+            selected = bestAtOrBelow > 0f ? bestAtOrBelow : bestOverall;
             Debug.Log(
                 $"Display frequencies available=[{string.Join(", ", available)}], " +
-                $"preferred={preferredHz}, selected={selected} (foundPreferred={foundPreferred})");
+                $"teleopPreferred={preferredHz}, displaySelected={selected}");
         }
         else
         {
             Debug.LogWarning(
-                $"No OVR display frequencies reported; requesting {preferredHz} Hz directly.");
+                $"No OVR display frequencies reported; targetFrameRate={preferredHz} only.");
         }
 
-        OVRPlugin.systemDisplayFrequency = selected;
-        // Keep Unity's player loop aligned with the headset refresh when possible.
-        Application.targetFrameRate = Mathf.RoundToInt(selected);
-        QualitySettings.vSyncCount = 0;
+        try
+        {
+            OVRPlugin.systemDisplayFrequency = selected;
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning($"OVRPlugin.systemDisplayFrequency set failed: {e.Message}");
+        }
 
-        float actual = OVRPlugin.systemDisplayFrequency;
+        // Do not clamp Unity loop to 120 — follow Hz panel (device may still sync lower).
+        Application.targetFrameRate = Mathf.RoundToInt(preferredHz);
+
+        float actual = selected;
+        try
+        {
+            actual = OVRPlugin.systemDisplayFrequency;
+        }
+        catch
+        {
+            // ignore
+        }
+
+        string availStr = available != null && available.Length > 0
+            ? string.Join("/", available)
+            : "n/a";
         Debug.Log(
-            $"Applied display frequency request={selected} Hz, actual={actual} Hz, " +
-            $"targetFrameRate={Application.targetFrameRate}");
-        LogWindow.Info($"Display refresh: {actual:F0} Hz (teleop sample ceiling)");
+            $"Applied teleopSendHz={preferredHz}, headsetDisplay≈{actual} Hz " +
+            $"(OVR available={availStr}), targetFrameRate={Application.targetFrameRate}. " +
+            "display=120 is Quest headset refresh max from OVRPlugin, not an app teleop clamp.");
+        // Log panel: keep teleop vs headset display distinct so "display=120" is not mistaken
+        // for a send-rate cap. Quest typically only exposes ≤120 Hz display modes.
+        LogWindow.Info(
+            $"Teleop send={preferredHz:F0}Hz | headset display={actual:F0}Hz " +
+            $"(OVR offers [{availStr}]; not an app 120 cap)");
     }
 
     private void OnSourceConfigOnOnInitialized()
@@ -332,6 +469,12 @@ public class UIOperate : MonoBehaviour
         IpInputDialog.SetActive(true);
     }
 
+    private void OnBodyModeDrop(int index)
+    {
+        UpdateBodyTracking();
+    }
+
+
     public void OnOpenCameraOperate()
     {
         if (CameraObj != null)
@@ -444,6 +587,89 @@ public class UIOperate : MonoBehaviour
         }
     }
 
+    private void OnHighAccuracy(bool on)
+    {
+        var body = QuestBodyTrackingSource.EnsureExists();
+        body.SetHighFidelity(on);
+        if (BodyInfo != null)
+        {
+            BodyInfo.text = body.StatusMessage;
+            BodyInfo.color = Color.white;
+        }
+    }
+
+    /// <summary>
+    /// High-Acc stays visible; greyed out while Body mode is None (fidelity only applies to body).
+    /// </summary>
+    private void RefreshHighAccuracyInteractable()
+    {
+        if (HighAccuracy == null)
+        {
+            return;
+        }
+
+        bool bodyOn = bodyModeDrop != null && bodyModeDrop.value > 0;
+        HighAccuracy.interactable = bodyOn;
+    }
+
+    private void UpdateBodyTracking()
+    {
+        if (bodyModeDrop == null)
+        {
+            return;
+        }
+
+        int value = bodyModeDrop.value;
+        if (value < 0 || value > 2)
+        {
+            value = 0;
+        }
+
+        var mode = (TrackingData.BodyMode)value;
+
+        if (TrackNum != null)
+        {
+            TrackNum.text = mode == TrackingData.BodyMode.None
+                ? ""
+                : "Pico24 map @ 60Hz";
+        }
+
+        var body = QuestBodyTrackingSource.EnsureExists();
+        if (HighAccuracy != null)
+        {
+            HighAccuracy.gameObject.SetActive(true);
+            if (HighAccuracy.transform.parent != null)
+            {
+                HighAccuracy.transform.parent.gameObject.SetActive(true);
+            }
+
+            body.SetHighFidelity(HighAccuracy.isOn);
+        }
+
+        bool ok = body.SetMode(mode);
+        TrackingData.SetBodyMode(ok ? mode : TrackingData.BodyMode.None);
+        if (!ok && mode != TrackingData.BodyMode.None && bodyModeDrop != null)
+        {
+            bodyModeDrop.SetValueWithoutNotify(0);
+            value = 0;
+            mode = TrackingData.BodyMode.None;
+        }
+
+        RefreshHighAccuracyInteractable();
+
+        if (BodyInfo != null)
+        {
+            BodyInfo.text = body.StatusMessage;
+            BodyInfo.color = ok ? Color.white : Color.red;
+        }
+
+        Debug.Log("UpdateBodyTracking " + mode + " ok=" + ok);
+        if (TcpHandler != null)
+        {
+            TcpHandler.ResetTrackingPublishGate();
+        }
+    }
+
     private float _lastTime = 0;
 
     // Update is called once per frame
@@ -479,10 +705,10 @@ public class UIOperate : MonoBehaviour
 
     private void OnApplicationFocus(bool hasFocus)
     {
-        // Quest may reset refresh rate after focus changes; re-assert 120 when focused.
+        // Quest may reset refresh rate after focus changes; re-assert user-selected teleop Hz.
         if (hasFocus)
         {
-            ApplyDisplayFrequency(120f);
+            ApplyDisplayFrequency(_teleopHz);
         }
     }
 

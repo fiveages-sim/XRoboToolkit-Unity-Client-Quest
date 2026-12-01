@@ -29,6 +29,7 @@ namespace Robot
         private static object _sendObject = new object();
         private Queue<NetPacket> _receivePackages = new Queue<NetPacket>();
         private static Queue<SendData> _sendDatas = new Queue<SendData>();
+        private static TcpHandler s_instance;
 
         private Socket _socket;
         private SocketState _state = SocketState.NONE;
@@ -56,9 +57,11 @@ namespace Robot
         private float _lastReconnectTime = 0;
         private bool _reconnectEnable = false;
         private float _connectStartRealtime = -1f;
+        private double _nextTeleopPublishUnscaled = -1.0;
 
         private void Awake()
         {
+            s_instance = this;
             _appVersion = Application.version;
             _sendThread = new Thread(OnSendThread);
         }
@@ -286,11 +289,26 @@ namespace Robot
 
             if (SendTrackingData && State == SocketState.WORKING)
             {
-                // Sample on the display tick; skip ToJson/publish when content is unchanged
-                // (Hand joints themselves are refreshed at most 60 Hz inside TrackingData).
-                if (_trackingData.Get(ref _trackingJsonData))
+                // High-rate sampler publishes Head/Controller (+ cached Hand/Body) off display.
+                // When sampler is active with Head/Controller, main only refreshes Hand/Body
+                // caches — do not Publish here or lower-rate Head/Controller overwrites the slot.
+                bool highRate = QuestHighRateTrackingSampler.IsActive;
+                bool headOrController = TrackingData.HeadOn || TrackingData.ControllerOn;
+                bool handOrBody = TrackingData.HandTrackingOn ||
+                                  TrackingData.BodyModeValue != TrackingData.BodyMode.None;
+                if (highRate && headOrController)
                 {
-                    PublishLatestTracking(_trackingJsonData.ToJson());
+                    if (handOrBody)
+                    {
+                        _trackingData.RefreshHandBodyCachesForHighRate();
+                    }
+                }
+                else if (ShouldPublishTeleopThisFrame())
+                {
+                    if (_trackingData.Get(ref _trackingJsonData))
+                    {
+                        PublishLatestTracking(_trackingJsonData.ToJson());
+                    }
                 }
             }
 
@@ -386,13 +404,63 @@ namespace Robot
         public void ResetTrackingPublishGate()
         {
             _trackingData.ResetPublishGate();
+            _nextTeleopPublishUnscaled = -1.0;
+        }
+
+        /// <summary>
+        /// True when the Hz-panel teleop interval allows a Head/Controller/Hand sample.
+        /// </summary>
+        private bool ShouldPublishTeleopThisFrame()
+        {
+            int hz = TrackingData.TeleopSendHz;
+            if (hz <= 0)
+            {
+                return true;
+            }
+
+            double now = Time.unscaledTimeAsDouble;
+            if (_nextTeleopPublishUnscaled < 0.0 || now >= _nextTeleopPublishUnscaled)
+            {
+                _nextTeleopPublishUnscaled = now + (1.0 / hz);
+                return true;
+            }
+
+            return false;
         }
 
         private void PublishLatestTracking(string trackingJson)
         {
-            _sendJson["functionName"] = "Tracking";
-            _sendJson["value"] = trackingJson;
-            string envelope = _sendJson.ToJson();
+            PublishLatestTrackingThreadSafe(trackingJson);
+        }
+
+        /// <summary>
+        /// Called from the high-rate sample thread after each Immediate pose sample.
+        /// </summary>
+        public static bool TryPublishHighRateTracking()
+        {
+            var handler = s_instance;
+            if (handler == null || handler._state != SocketState.WORKING || !SendTrackingData)
+            {
+                return false;
+            }
+
+            if (!handler._trackingData.TryBuildHighRateTrackingJson(out string valueJson) ||
+                string.IsNullOrEmpty(valueJson))
+            {
+                return false;
+            }
+
+            handler.PublishLatestTrackingThreadSafe(valueJson);
+            return true;
+        }
+
+        private void PublishLatestTrackingThreadSafe(string trackingJson)
+        {
+            // Local JsonData — safe when called from the sample thread.
+            var envelopeJson = new JsonData();
+            envelopeJson["functionName"] = "Tracking";
+            envelopeJson["value"] = trackingJson;
+            string envelope = envelopeJson.ToJson();
             lock (_trackingLatestLock)
             {
                 _latestTrackingEnvelope = envelope;
@@ -529,6 +597,11 @@ namespace Robot
 
         private void OnDestroy()
         {
+            if (s_instance == this)
+            {
+                s_instance = null;
+            }
+
             if (_state != SocketState.CLOSE)
             {
                 Close();

@@ -1321,7 +1321,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1414067867
 RectTransform:
   m_ObjectHideFlags: 0
@@ -2464,7 +2464,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &4717787723076611803
 RectTransform:
   m_ObjectHideFlags: 0
@@ -2741,7 +2741,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &2386296896354881229
 RectTransform:
   m_ObjectHideFlags: 0
@@ -3493,7 +3493,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &3127640432959340674
 RectTransform:
   m_ObjectHideFlags: 0
@@ -7520,12 +7520,16 @@ MonoBehaviour:
   SN: {fileID: 3127640433104987402}
   LocalIP: {fileID: 3072612461401752887}
   TargetIP: {fileID: 7327795534678747689}
+  TrackNum: {fileID: 4175409766998297208}
   HeadTog: {fileID: 7048502782685496825}
   ControllerTog: {fileID: 1371264320512166584}
   HandTrackingTog: {fileID: 5738203122646091951}
   SendTog: {fileID: 7048502782435729745}
   AcontrolerTog: {fileID: 1841842380}
+  bodyModeDrop: {fileID: 7859243643781636661}
   TcpHandler: {fileID: 5691809735591321895}
+  BodyInfo: {fileID: 4175409768756231260}
+  HighAccuracy: {fileID: 1414067868}
   Version: {fileID: 811500803}
   ReconnectBtn: {fileID: 241782605}
   NetshareTog: {fileID: 676787230}

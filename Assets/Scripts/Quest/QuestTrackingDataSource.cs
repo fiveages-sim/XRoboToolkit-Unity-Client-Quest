@@ -73,6 +73,14 @@ public class QuestTrackingDataSource : MonoBehaviour
     /// <returns>Tuple containing validity flag and pose data</returns>
     public (bool, Pose) GetHeadsetPose()
     {
+        // Prefer Immediate high-rate cache when the sample thread is running.
+        if (QuestHighRateTrackingSampler.Instance != null &&
+            QuestHighRateTrackingSampler.Instance.TryGetHeadPose(out Pose hrPose, out bool hrValid) &&
+            QuestHighRateTrackingSampler.Instance.SampleSeq > 0)
+        {
+            return (hrValid, hrPose);
+        }
+
         if (headset.TryGetRootPose(out Pose pose))
         {
             return (true, pose);
@@ -89,10 +97,48 @@ public class QuestTrackingDataSource : MonoBehaviour
     /// </summary>
     public Pose GetControllerPose(Handedness handedness)
     {
+        if (QuestHighRateTrackingSampler.Instance != null &&
+            QuestHighRateTrackingSampler.Instance.TryGetControllerPose(
+                handedness, out Pose hrPose, out bool hrValid) &&
+            hrValid)
+        {
+            return hrPose;
+        }
+
         var controller = handedness == Handedness.Left
             ? OVRInput.Controller.LTouch
             : OVRInput.Controller.RTouch;
         return SampleOvrWorldPose(controller);
+    }
+
+    /// <summary>
+    /// Main-thread snapshot of sticks/buttons for the high-rate sample thread JSON path.
+    /// </summary>
+    public QuestHighRateTrackingSampler.ControllerInputSnapshot CaptureControllerInputSnapshot(
+        Handedness handedness)
+    {
+        bool isLeft = handedness == Handedness.Left;
+        var controllerMask = isLeft ? OVRInput.Controller.LTouch : OVRInput.Controller.RTouch;
+        var rawAxis = isLeft ? OVRInput.RawAxis2D.LThumbstick : OVRInput.RawAxis2D.RThumbstick;
+        var rawClick = isLeft ? OVRInput.RawButton.LThumbstick : OVRInput.RawButton.RThumbstick;
+        var rawGrip = isLeft ? OVRInput.RawAxis1D.LHandTrigger : OVRInput.RawAxis1D.RHandTrigger;
+        var rawTrigger = isLeft ? OVRInput.RawAxis1D.LIndexTrigger : OVRInput.RawAxis1D.RIndexTrigger;
+        var rawPrimary = isLeft ? OVRInput.RawButton.X : OVRInput.RawButton.A;
+        var rawSecondary = isLeft ? OVRInput.RawButton.Y : OVRInput.RawButton.B;
+        var rawMenu = isLeft ? OVRInput.RawButton.Start : OVRInput.RawButton.None;
+
+        Vector2 axis2D = OVRInput.Get(rawAxis, controllerMask);
+        return new QuestHighRateTrackingSampler.ControllerInputSnapshot
+        {
+            AxisX = axis2D.x,
+            AxisY = axis2D.y,
+            AxisClick = OVRInput.Get(rawClick, controllerMask),
+            Grip = OVRInput.Get(rawGrip, controllerMask),
+            Trigger = OVRInput.Get(rawTrigger, controllerMask),
+            PrimaryButton = OVRInput.Get(rawPrimary, controllerMask),
+            SecondaryButton = OVRInput.Get(rawSecondary, controllerMask),
+            MenuButton = rawMenu != OVRInput.RawButton.None && OVRInput.Get(rawMenu, controllerMask)
+        };
     }
 
     private Pose SampleOvrWorldPose(OVRInput.Controller controller)
@@ -114,6 +160,14 @@ public class QuestTrackingDataSource : MonoBehaviour
     /// </summary>
     public bool IsControllerActive(Handedness handedness)
     {
+        if (QuestHighRateTrackingSampler.Instance != null &&
+            QuestHighRateTrackingSampler.Instance.TryGetControllerPose(
+                handedness, out _, out bool hrValid) &&
+            QuestHighRateTrackingSampler.Instance.SampleSeq > 0)
+        {
+            return hrValid;
+        }
+
         var controller = handedness == Handedness.Left
             ? OVRInput.Controller.LTouch
             : OVRInput.Controller.RTouch;
