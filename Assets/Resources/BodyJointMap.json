@@ -1,6 +1,5 @@
 {
   "picoRoleCount": 24,
-  "applyFramePipeline": false,
   "applyBoneOffsets": true,
   "roughAlignRpy": [0.0, 0.0, 0.0],
   "waist": {

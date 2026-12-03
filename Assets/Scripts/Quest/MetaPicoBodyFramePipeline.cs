@@ -1,11 +1,7 @@
 using UnityEngine;
 
 /// <summary>
-/// Meta→Pico body post-process for Pico24 slots.
-/// <list type="bullet">
-/// <item><see cref="ApplyPicoFormatAlign"/> — bone-local offsets only (add_xr_tracker path).</item>
-/// <item><see cref="Apply"/> — full robot-frame bridge (only if PC skips openxr_to_robot).</item>
-/// </list>
+/// Meta→Pico24 bake for add_xr_tracker: robot-space fit then back to OpenXR wire.
 /// </summary>
 public static class MetaPicoBodyFramePipeline
 {
@@ -43,7 +39,7 @@ public static class MetaPicoBodyFramePipeline
     /// UnityLH → OpenXR → <b>robot</b> → offsets → dropRoll → footprint +
     /// <c>xy_remap</c> (H only, then whole-skeleton Δxy) → <c>robot_fit</c> →
     /// robot → OpenXR → UnityLH.
-    /// PC still does one <c>openxr_to_robot</c>; do not also enable <see cref="Apply"/>.
+    /// PC still does one <c>openxr_to_robot</c>.
     /// </summary>
     public static bool ApplyPicoFormatAlign(Pose[] poses, bool[] valid)
     {
@@ -125,89 +121,6 @@ public static class MetaPicoBodyFramePipeline
             }
 
             poses[i] = MetaPicoMath.OpenXrToUnityLh(MetaPicoMath.RobotToOpenXr(poses[i]));
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// In-place: Unity LH world Pico24 → robot-frame Pico24 (+ optional footprint).
-    /// </summary>
-    public static bool Apply(
-        Pose[] poses,
-        bool[] valid,
-        out Pose footprint,
-        out bool footprintValid,
-        out string footprintVariant)
-    {
-        footprint = Pose.identity;
-        footprintValid = false;
-        footprintVariant = null;
-
-        BodyJointMap.EnsureLoaded();
-        if (!BodyJointMap.ApplyFramePipeline)
-        {
-            return false;
-        }
-
-        var entries = BodyJointMap.Entries;
-        for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
-        {
-            if (valid == null || i >= valid.Length || !valid[i])
-            {
-                continue;
-            }
-
-            Pose openXr = MetaPicoMath.UnityLhToOpenXr(poses[i]);
-            Pose robot = MetaPicoMath.OpenXrToRobot(openXr);
-
-            var entry = entries[i];
-            if (entry.PositionOffset.sqrMagnitude > 0f)
-            {
-                robot.position += entry.PositionOffset;
-            }
-
-            if (entry.RotationOffset != Quaternion.identity)
-            {
-                robot.rotation = MetaPicoMath.ApplyRotationOffset(
-                    robot.rotation, entry.RotationOffset);
-            }
-
-            poses[i] = robot;
-        }
-
-        FillAtmCoreFallbacks(poses, valid);
-
-        if (BodyJointMap.WaistApplyDropRoll)
-        {
-            DropWaistRoll(poses, valid, 0);  // pelvis
-            DropWaistRoll(poses, valid, 9);  // spine3
-        }
-
-        if (TrySynthesizeFootprint(poses, valid, out var fpPos, out var fpYaw, out footprintVariant))
-        {
-            Vector3 raw = fpPos;
-            Vector3 remapped = MetaPicoMath.RemapXy(raw, BodyJointMap.FootprintXyRemap);
-            float dx = remapped.x - raw.x;
-            float dy = remapped.y - raw.y;
-            if (Mathf.Abs(dx) > 1e-9f || Mathf.Abs(dy) > 1e-9f)
-            {
-                TranslateXy(poses, valid, dx, dy);
-            }
-
-            footprint = new Pose(remapped, MetaPicoMath.YawOnly(fpYaw));
-            footprintValid = true;
-
-            ApplyRobotFit(poses, valid, remapped, fpYaw);
-        }
-        else if (BodyJointMap.RobotFitEnable)
-        {
-            // No footprint: still arm_yaw about pelvis yaw if available.
-            if (valid != null && valid.Length > 0 && valid[0])
-            {
-                float yaw = MetaPicoMath.YawOf(poses[0].rotation);
-                ApplyRobotFit(poses, valid, poses[0].position, yaw);
-            }
         }
 
         return true;

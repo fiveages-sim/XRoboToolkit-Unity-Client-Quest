@@ -2,14 +2,12 @@ using Robot;
 using UnityEngine;
 
 /// <summary>
-/// Meta IOBT sample path: StartBodyTracking2(Upper/Full) → GetBodyState4 →
-/// Pico 24 slots via <see cref="BodyJointMap"/>, plus optional full Meta raw (70/84).
+/// Meta IOBT → Pico24: StartBodyTracking2 → GetBodyState4 →
+/// <see cref="BodyJointMap"/> + <see cref="MetaPicoBodyFramePipeline.ApplyPicoFormatAlign"/>
+/// (OpenXR wire for add_xr_tracker).
 /// </summary>
 public class QuestBodyTrackingSource : MonoBehaviour
 {
-    public const int MetaUpperJointCount = 70; // Body_End
-    public const int MetaFullJointCount = 84; // FullBody_End
-
     public static QuestBodyTrackingSource Instance { get; private set; }
 
     private TrackingData.BodyMode _mode = TrackingData.BodyMode.None;
@@ -18,14 +16,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
     private OVRPlugin.BodyState _bodyState;
     private readonly Pose[] _picoPoses = new Pose[BodyJointMap.PicoRoleCount];
     private readonly bool[] _picoValid = new bool[BodyJointMap.PicoRoleCount];
-    private readonly Pose[] _metaPoses = new Pose[MetaFullJointCount];
-    private readonly bool[] _metaValid = new bool[MetaFullJointCount];
-    private int _metaCount;
     private bool _hasSample;
-    private bool _picoInRobotFrame;
-    private Pose _footprintPose = Pose.identity;
-    private bool _footprintValid;
-    private string _footprintVariant;
     private string _statusMessage = "Body tracking off";
 
     public TrackingData.BodyMode Mode => _mode;
@@ -33,14 +24,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
     public string StatusMessage => _statusMessage;
     public Pose[] PicoPoses => _picoPoses;
     public bool[] PicoValid => _picoValid;
-    /// <summary>True when Pico24 already includes OpenXR→robot + yaml frame pipeline.</summary>
-    public bool PicoInRobotFrame => _picoInRobotFrame;
-    public Pose[] MetaPoses => _metaPoses;
-    public bool[] MetaValid => _metaValid;
-    public int MetaCount => _metaCount;
-    public bool FootprintValid => _footprintValid;
-    public Pose FootprintPose => _footprintPose;
-    public string FootprintVariant => _footprintVariant;
 
     private Transform TrackingSpace
     {
@@ -64,7 +47,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
         Instance = this;
         BodyJointMap.EnsureLoaded();
         ClearPicoSlots();
-        ClearMetaSlots();
     }
 
     /// <summary>Find or create on the QuestTrackingDataSource object (or a dedicated GO).</summary>
@@ -124,7 +106,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
             return true;
         }
 
-        // StartBodyTracking2 ignores a second start while already running — always stop first.
         if (_mode != TrackingData.BodyMode.None)
         {
             OVRPlugin.StopBodyTracking();
@@ -136,7 +117,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
-            ClearMetaSlots();
             MetaPicoBodyFramePipeline.ResetFootprintFilter();
             return true;
         }
@@ -152,20 +132,14 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "StartBodyTracking2 failed (" + mode + ")";
             Debug.LogError("[QuestBodyTracking] " + _statusMessage);
             ClearPicoSlots();
-            ClearMetaSlots();
             return false;
         }
 
         _mode = mode;
         ApplyFidelity();
-        _statusMessage = "Body tracking " + mode + ApplyFidelityOkLabel();
+        _statusMessage = "Body tracking " + mode + (_highFidelity ? " High" : " Low");
         Debug.Log("[QuestBodyTracking] Started " + mode);
         return true;
-    }
-
-    private string ApplyFidelityOkLabel()
-    {
-        return _highFidelity ? " High" : " Low";
     }
 
     private void ApplyFidelity()
@@ -179,9 +153,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Sample Meta body into Pico 24 + full Meta raw buffers.
-    /// </summary>
+    /// <summary>Sample Meta body into Pico 24 (trackerFit bake, OpenXR wire).</summary>
     public bool TrySample()
     {
         if (_mode == TrackingData.BodyMode.None)
@@ -200,28 +172,11 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "GetBodyState4 failed / no joints";
             _hasSample = false;
             ClearPicoSlots();
-            ClearMetaSlots();
             return false;
         }
 
-        FillMetaRawFromState();
         FillPicoMappedFromState();
-
-        // Full robot-frame bridge only when PC skips openxr_to_robot.
-        _picoInRobotFrame = MetaPicoBodyFramePipeline.Apply(
-            _picoPoses,
-            _picoValid,
-            out _footprintPose,
-            out _footprintValid,
-            out _footprintVariant);
-
-        // Default path for add_xr_tracker: name map + bone-local offsets, stay OpenXR wire.
-        bool boneAligned = false;
-        if (!_picoInRobotFrame)
-        {
-            boneAligned = MetaPicoBodyFramePipeline.ApplyPicoFormatAlign(
-                _picoPoses, _picoValid);
-        }
+        bool fitted = MetaPicoBodyFramePipeline.ApplyPicoFormatAlign(_picoPoses, _picoValid);
 
         _hasSample = true;
         int picoValid = 0;
@@ -233,42 +188,9 @@ public class QuestBodyTrackingSource : MonoBehaviour
             }
         }
 
-        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24 meta=" + _metaCount +
-                         (_picoInRobotFrame ? " robotFrame" :
-                             (boneAligned ? " trackerFit" : "")) +
-                         (_footprintValid ? (" fp=" + _footprintVariant) : "");
+        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24" +
+                         (fitted ? " trackerFit" : "");
         return true;
-    }
-
-    private void FillMetaRawFromState()
-    {
-        ClearMetaSlots();
-        int want = _mode == TrackingData.BodyMode.Full ? MetaFullJointCount : MetaUpperJointCount;
-        int available = _bodyState.JointLocations.Length;
-        _metaCount = Mathf.Min(want, available, MetaFullJointCount);
-        var space = TrackingSpace;
-
-        for (int i = 0; i < _metaCount; i++)
-        {
-            var loc = _bodyState.JointLocations[i];
-            if (!loc.PositionValid && !loc.OrientationValid)
-            {
-                continue;
-            }
-
-            Vector3 localPos = loc.Pose.Position.FromFlippedZVector3f();
-            Quaternion localRot = loc.Pose.Orientation.FromFlippedZQuatf();
-            if (space != null)
-            {
-                _metaPoses[i] = new Pose(space.TransformPoint(localPos), space.rotation * localRot);
-            }
-            else
-            {
-                _metaPoses[i] = new Pose(localPos, localRot);
-            }
-
-            _metaValid[i] = true;
-        }
     }
 
     private void FillPicoMappedFromState()
@@ -319,24 +241,10 @@ public class QuestBodyTrackingSource : MonoBehaviour
 
     private void ClearPicoSlots()
     {
-        _picoInRobotFrame = false;
-        _footprintValid = false;
-        _footprintVariant = null;
-        _footprintPose = Pose.identity;
         for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
         {
             _picoPoses[i] = Pose.identity;
             _picoValid[i] = false;
-        }
-    }
-
-    private void ClearMetaSlots()
-    {
-        _metaCount = 0;
-        for (int i = 0; i < MetaFullJointCount; i++)
-        {
-            _metaPoses[i] = Pose.identity;
-            _metaValid[i] = false;
         }
     }
 }

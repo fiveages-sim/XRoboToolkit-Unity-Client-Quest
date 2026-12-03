@@ -9044,7 +9044,6 @@ MonoBehaviour:
   TcpHandler: {fileID: 1808690614}
   BodyInfo: {fileID: 125537321}
   HighAccuracy: {fileID: 814720088}
-  MetaRawBodyTog: {fileID: 910100003}
   Version: {fileID: 1951835345}
   ReconnectBtn: {fileID: 1526640020}
   NetshareTog: {fileID: 670929397}
@@ -14888,7 +14887,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0.5}
   m_AnchorMax: {x: 0, y: 0.5}
-  m_AnchoredPosition: {x: 179.7, y: 9}
+  m_AnchoredPosition: {x: 179, y: -18.5}
   m_SizeDelta: {x: 270, y: 40}
   m_Pivot: {x: 0, y: 0.5}
 --- !u!114 &853340067
@@ -16939,7 +16938,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!224 &910100002
 RectTransform:
   m_ObjectHideFlags: 0
@@ -30470,7 +30469,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0.5}
   m_AnchorMax: {x: 0, y: 0.5}
-  m_AnchoredPosition: {x: 0, y: 2}
+  m_AnchoredPosition: {x: 0.7, y: 2}
   m_SizeDelta: {x: 280, y: 40}
   m_Pivot: {x: 0, y: 0.5}
 --- !u!114 &1671116370

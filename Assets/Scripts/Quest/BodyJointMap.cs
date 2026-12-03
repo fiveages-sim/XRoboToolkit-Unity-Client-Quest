@@ -26,14 +26,7 @@ public static class BodyJointMap
     private static bool _loaded;
 
     /// <summary>
-    /// Default false: Body stays OpenXR wire for add_xr_tracker (PC does openxr_to_robot).
-    /// Set true only when PC skips openxr_to_robot on Body (pico24_meta contract).
-    /// </summary>
-    public static bool ApplyFramePipeline { get; private set; }
-
-    /// <summary>
-    /// Apply per-slot rotation_offset / position_offset after name map (Pico-format align).
-    /// Safe with add_xr_tracker: does not change world axes. Default true.
+    /// Enable trackerFit bake after name map (offsets + xy_remap + robot_fit). Default true.
     /// </summary>
     public static bool ApplyBoneOffsets { get; private set; } = true;
 
@@ -99,7 +92,6 @@ public static class BodyJointMap
                 return;
             }
 
-            ApplyFramePipeline = root.applyFramePipeline;
             ApplyBoneOffsets = root.applyBoneOffsets;
             if (root.waist != null)
             {
@@ -166,8 +158,7 @@ public static class BodyJointMap
             }
 
             Debug.Log(
-                "[BodyJointMap] loaded pipeline=" + ApplyFramePipeline +
-                " boneOffsets=" + ApplyBoneOffsets +
+                "[BodyJointMap] loaded boneOffsets=" + ApplyBoneOffsets +
                 " dropRoll=" + WaistApplyDropRoll +
                 " robotFit=" + RobotFitEnable +
                 " armYaw=" + RobotFitArmYawOffsetDeg +
@@ -229,7 +220,6 @@ public static class BodyJointMap
     private class MapFile
     {
         public int picoRoleCount = PicoRoleCount;
-        public bool applyFramePipeline;
         public bool applyBoneOffsets = true;
         public float[] roughAlignRpy;
         public WaistCfg waist;
