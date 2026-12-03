@@ -22,6 +22,10 @@ public class QuestBodyTrackingSource : MonoBehaviour
     private readonly bool[] _metaValid = new bool[MetaFullJointCount];
     private int _metaCount;
     private bool _hasSample;
+    private bool _picoInRobotFrame;
+    private Pose _footprintPose = Pose.identity;
+    private bool _footprintValid;
+    private string _footprintVariant;
     private string _statusMessage = "Body tracking off";
 
     public TrackingData.BodyMode Mode => _mode;
@@ -29,9 +33,14 @@ public class QuestBodyTrackingSource : MonoBehaviour
     public string StatusMessage => _statusMessage;
     public Pose[] PicoPoses => _picoPoses;
     public bool[] PicoValid => _picoValid;
+    /// <summary>True when Pico24 already includes OpenXR→robot + yaml frame pipeline.</summary>
+    public bool PicoInRobotFrame => _picoInRobotFrame;
     public Pose[] MetaPoses => _metaPoses;
     public bool[] MetaValid => _metaValid;
     public int MetaCount => _metaCount;
+    public bool FootprintValid => _footprintValid;
+    public Pose FootprintPose => _footprintPose;
+    public string FootprintVariant => _footprintVariant;
 
     private Transform TrackingSpace
     {
@@ -128,8 +137,11 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
             ClearMetaSlots();
+            MetaPicoBodyFramePipeline.ResetFootprintFilter();
             return true;
         }
+
+        MetaPicoBodyFramePipeline.ResetFootprintFilter();
 
         var jointSet = mode == TrackingData.BodyMode.Full
             ? OVRPlugin.BodyJointSet.FullBody
@@ -195,6 +207,22 @@ public class QuestBodyTrackingSource : MonoBehaviour
         FillMetaRawFromState();
         FillPicoMappedFromState();
 
+        // Full robot-frame bridge only when PC skips openxr_to_robot.
+        _picoInRobotFrame = MetaPicoBodyFramePipeline.Apply(
+            _picoPoses,
+            _picoValid,
+            out _footprintPose,
+            out _footprintValid,
+            out _footprintVariant);
+
+        // Default path for add_xr_tracker: name map + bone-local offsets, stay OpenXR wire.
+        bool boneAligned = false;
+        if (!_picoInRobotFrame)
+        {
+            boneAligned = MetaPicoBodyFramePipeline.ApplyPicoFormatAlign(
+                _picoPoses, _picoValid);
+        }
+
         _hasSample = true;
         int picoValid = 0;
         for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
@@ -205,7 +233,10 @@ public class QuestBodyTrackingSource : MonoBehaviour
             }
         }
 
-        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24 meta=" + _metaCount;
+        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24 meta=" + _metaCount +
+                         (_picoInRobotFrame ? " robotFrame" :
+                             (boneAligned ? " trackerFit" : "")) +
+                         (_footprintValid ? (" fp=" + _footprintVariant) : "");
         return true;
     }
 
@@ -288,6 +319,10 @@ public class QuestBodyTrackingSource : MonoBehaviour
 
     private void ClearPicoSlots()
     {
+        _picoInRobotFrame = false;
+        _footprintValid = false;
+        _footprintVariant = null;
+        _footprintPose = Pose.identity;
         for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
         {
             _picoPoses[i] = Pose.identity;

@@ -32,6 +32,7 @@ namespace Robot
 
         private JsonData _bodyTrackingJson = new JsonData();
         private JsonData _bodyMetaJson = new JsonData();
+        private JsonData _bodyFootprintJson = new JsonData();
         private JsonData _controllerDataJson = new JsonData();
         private JsonData _leftControllerJson = new JsonData();
         private JsonData _rightControllerJson = new JsonData();
@@ -72,6 +73,7 @@ namespace Robot
         private string _highRateHandJson;
         private string _highRateBodyJson;
         private string _highRateBodyMetaJson;
+        private string _highRateBodyFootprintJson;
         private bool _highRateHandReady;
         private bool _highRateBodyReady;
 
@@ -233,10 +235,15 @@ namespace Robot
                 {
                     string bodyJson = _bodyTrackingJson.ToJson();
                     string bodyMetaJson = SendMetaRawBody ? _bodyMetaJson.ToJson() : null;
+                    string bodyFpJson =
+                        _bodyFootprintJson.ContainsKey("v") && (int)_bodyFootprintJson["v"] == 1
+                            ? _bodyFootprintJson.ToJson()
+                            : null;
                     lock (_handBodyCacheLock)
                     {
                         _highRateBodyJson = bodyJson;
                         _highRateBodyMetaJson = bodyMetaJson;
+                        _highRateBodyFootprintJson = bodyFpJson;
                         _highRateBodyReady = true;
                     }
                 }
@@ -249,6 +256,7 @@ namespace Robot
                     _highRateBodyReady = false;
                     _highRateBodyJson = null;
                     _highRateBodyMetaJson = null;
+                    _highRateBodyFootprintJson = null;
                 }
             }
         }
@@ -388,6 +396,15 @@ namespace Robot
                 {
                     totalData["Body"] = _bodyTrackingJson;
                     _lastPublishedBodyFp = _cachedBodyContentFp;
+                    if (_bodyFootprintJson.ContainsKey("v") && (int)_bodyFootprintJson["v"] == 1)
+                    {
+                        totalData["BodyFootprint"] = _bodyFootprintJson;
+                    }
+                    else if (totalData.ContainsKey("BodyFootprint"))
+                    {
+                        totalData.Remove("BodyFootprint");
+                    }
+
                     if (SendMetaRawBody)
                     {
                         totalData["BodyMeta"] = _bodyMetaJson;
@@ -405,6 +422,10 @@ namespace Robot
                                 " bodySource=" +
                                 (_bodyTrackingJson.ContainsKey("source")
                                     ? _bodyTrackingJson["source"].ToString()
+                                    : "?") +
+                                " frame=" +
+                                (_bodyTrackingJson.ContainsKey("frame")
+                                    ? _bodyTrackingJson["frame"].ToString()
                                     : "?"));
                         }
                     }
@@ -429,6 +450,11 @@ namespace Robot
                     if (totalData.ContainsKey("BodyMeta"))
                     {
                         totalData.Remove("BodyMeta");
+                    }
+
+                    if (totalData.ContainsKey("BodyFootprint"))
+                    {
+                        totalData.Remove("BodyFootprint");
                     }
 
                     if (totalData.ContainsKey("BodyPico"))
@@ -483,6 +509,7 @@ namespace Robot
 
         /// <summary>
         /// Always fill Pico-shaped <c>Body.joints[24]</c> for PC SDK / teleop.
+        /// When frame pipeline is on, Body is already robot-frame (skip Z-flip).
         /// Meta Raw on: also fill <c>BodyMeta</c> with Meta 70/84 (<c>source=meta_raw</c>).
         /// </summary>
         private ulong FillBodyJsonData()
@@ -493,25 +520,48 @@ namespace Robot
             ulong fp = 14695981039346656037UL;
             fp = MixContentFp(fp, (long)BodyModeValue);
             fp = MixContentFp(fp, SendMetaRawBody ? 1L : 0L);
+            fp = MixContentFp(fp, source.PicoInRobotFrame ? 1L : 0L);
 
+            // Robot-frame Body already went UnityLH→OpenXR→robot + yaml pipeline.
+            bool bodyAlreadyRobot = source.PicoInRobotFrame;
             FillJointArrayJson(
                 ref _bodyTrackingJson,
                 source.PicoPoses,
                 source.PicoValid,
                 BodyJointMap.PicoRoleCount,
                 tNs,
-                ref fp);
+                ref fp,
+                omitVaWva: false,
+                convertHandedness: !bodyAlreadyRobot);
             _bodyTrackingJson["len"] = BodyJointMap.PicoRoleCount;
-            _bodyTrackingJson["source"] = "pico24";
+            _bodyTrackingJson["source"] = bodyAlreadyRobot ? "pico24_meta" : "pico24";
+            _bodyTrackingJson["frame"] = bodyAlreadyRobot ? "robot" : "openxr";
             if (_bodyTrackingJson.ContainsKey("jointSet"))
             {
                 _bodyTrackingJson.Remove("jointSet");
+            }
+
+            if (source.FootprintValid)
+            {
+                var fpPose = source.FootprintPose;
+                // Footprint is already robot-frame yaw-only.
+                _bodyFootprintJson["p"] = GetPoseStr(fpPose.position, fpPose.rotation);
+                _bodyFootprintJson["v"] = 1;
+                _bodyFootprintJson["source"] = "meta_bridge";
+                _bodyFootprintJson["variant"] = source.FootprintVariant ?? "";
+                fp = MixPoseContentFp(fp, fpPose.position, fpPose.rotation);
+            }
+            else if (_bodyFootprintJson.ContainsKey("v"))
+            {
+                _bodyFootprintJson["v"] = 0;
+                _bodyFootprintJson["p"] = IdentityPoseStr;
             }
 
             if (SendMetaRawBody)
             {
                 // Compact Meta joints (no va/wva) — PC SDK stateJson was only 16KiB;
                 // full Body+BodyMeta with va/wva overflows and truncates mid-JSON.
+                // BodyMeta stays OpenXR wire (ConvertHandedness) for bridge/calibration.
                 FillJointArrayJson(
                     ref _bodyMetaJson,
                     source.MetaPoses,
@@ -519,7 +569,8 @@ namespace Robot
                     source.MetaCount,
                     tNs,
                     ref fp,
-                    omitVaWva: true);
+                    omitVaWva: true,
+                    convertHandedness: true);
                 _bodyMetaJson["len"] = source.MetaCount;
                 _bodyMetaJson["source"] = "meta_raw";
                 _bodyMetaJson["jointSet"] =
@@ -536,7 +587,8 @@ namespace Robot
             int count,
             long tNs,
             ref ulong fp,
-            bool omitVaWva = false)
+            bool omitVaWva = false,
+            bool convertHandedness = true)
         {
             JsonData joints;
             if (root.ContainsKey("joints"))
@@ -574,7 +626,11 @@ namespace Robot
                 {
                     var position = poses[i].position;
                     var rotation = poses[i].rotation;
-                    ConvertHandedness(ref position, ref rotation);
+                    if (convertHandedness)
+                    {
+                        ConvertHandedness(ref position, ref rotation);
+                    }
+
                     joint["p"] = GetPoseStr(position, rotation);
                     joint["v"] = 1;
                     fp = MixPoseContentFp(fp, position, rotation);
@@ -1111,6 +1167,7 @@ namespace Robot
             string handJson = null;
             string bodyJson = null;
             string bodyMetaJson = null;
+            string bodyFootprintJson = null;
             bool attachHand;
             bool attachBody;
             lock (_handBodyCacheLock)
@@ -1127,6 +1184,7 @@ namespace Robot
                 {
                     bodyJson = _highRateBodyJson;
                     bodyMetaJson = _highRateBodyMetaJson;
+                    bodyFootprintJson = _highRateBodyFootprintJson;
                 }
             }
 
@@ -1191,6 +1249,11 @@ namespace Robot
                     if (!string.IsNullOrEmpty(bodyMetaJson))
                     {
                         total["BodyMeta"] = JsonMapper.ToObject(bodyMetaJson);
+                    }
+
+                    if (!string.IsNullOrEmpty(bodyFootprintJson))
+                    {
+                        total["BodyFootprint"] = JsonMapper.ToObject(bodyFootprintJson);
                     }
                 }
 
