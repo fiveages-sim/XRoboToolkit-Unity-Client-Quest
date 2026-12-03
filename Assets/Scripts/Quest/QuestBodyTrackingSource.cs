@@ -2,11 +2,14 @@ using Robot;
 using UnityEngine;
 
 /// <summary>
-/// Meta IOBT sample path: StartBodyTracking2(Upper/Full) → GetBodyState4 → Pico 24 slots via
-/// <see cref="BodyJointMap"/>. Poses are tracking-space → world, then caller applies Pico handedness.
+/// Meta IOBT sample path: StartBodyTracking2(Upper/Full) → GetBodyState4 →
+/// Pico 24 slots via <see cref="BodyJointMap"/>, plus optional full Meta raw (70/84).
 /// </summary>
 public class QuestBodyTrackingSource : MonoBehaviour
 {
+    public const int MetaUpperJointCount = 70; // Body_End
+    public const int MetaFullJointCount = 84; // FullBody_End
+
     public static QuestBodyTrackingSource Instance { get; private set; }
 
     private TrackingData.BodyMode _mode = TrackingData.BodyMode.None;
@@ -15,6 +18,9 @@ public class QuestBodyTrackingSource : MonoBehaviour
     private OVRPlugin.BodyState _bodyState;
     private readonly Pose[] _picoPoses = new Pose[BodyJointMap.PicoRoleCount];
     private readonly bool[] _picoValid = new bool[BodyJointMap.PicoRoleCount];
+    private readonly Pose[] _metaPoses = new Pose[MetaFullJointCount];
+    private readonly bool[] _metaValid = new bool[MetaFullJointCount];
+    private int _metaCount;
     private bool _hasSample;
     private string _statusMessage = "Body tracking off";
 
@@ -23,6 +29,9 @@ public class QuestBodyTrackingSource : MonoBehaviour
     public string StatusMessage => _statusMessage;
     public Pose[] PicoPoses => _picoPoses;
     public bool[] PicoValid => _picoValid;
+    public Pose[] MetaPoses => _metaPoses;
+    public bool[] MetaValid => _metaValid;
+    public int MetaCount => _metaCount;
 
     private Transform TrackingSpace
     {
@@ -45,11 +54,8 @@ public class QuestBodyTrackingSource : MonoBehaviour
     {
         Instance = this;
         BodyJointMap.EnsureLoaded();
-        for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
-        {
-            _picoPoses[i] = Pose.identity;
-            _picoValid[i] = false;
-        }
+        ClearPicoSlots();
+        ClearMetaSlots();
     }
 
     /// <summary>Find or create on the QuestTrackingDataSource object (or a dedicated GO).</summary>
@@ -121,6 +127,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
+            ClearMetaSlots();
             return true;
         }
 
@@ -133,6 +140,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "StartBodyTracking2 failed (" + mode + ")";
             Debug.LogError("[QuestBodyTracking] " + _statusMessage);
             ClearPicoSlots();
+            ClearMetaSlots();
             return false;
         }
 
@@ -160,7 +168,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
     }
 
     /// <summary>
-    /// Sample Meta body and fill Pico 24 poses. Returns false if mode off or GetBodyState4 fails.
+    /// Sample Meta body into Pico 24 + full Meta raw buffers.
     /// </summary>
     public bool TrySample()
     {
@@ -180,12 +188,63 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "GetBodyState4 failed / no joints";
             _hasSample = false;
             ClearPicoSlots();
+            ClearMetaSlots();
             return false;
         }
 
+        FillMetaRawFromState();
+        FillPicoMappedFromState();
+
+        _hasSample = true;
+        int picoValid = 0;
+        for (int i = 0; i < BodyJointMap.PicoRoleCount; i++)
+        {
+            if (_picoValid[i])
+            {
+                picoValid++;
+            }
+        }
+
+        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24 meta=" + _metaCount;
+        return true;
+    }
+
+    private void FillMetaRawFromState()
+    {
+        ClearMetaSlots();
+        int want = _mode == TrackingData.BodyMode.Full ? MetaFullJointCount : MetaUpperJointCount;
+        int available = _bodyState.JointLocations.Length;
+        _metaCount = Mathf.Min(want, available, MetaFullJointCount);
+        var space = TrackingSpace;
+
+        for (int i = 0; i < _metaCount; i++)
+        {
+            var loc = _bodyState.JointLocations[i];
+            if (!loc.PositionValid && !loc.OrientationValid)
+            {
+                continue;
+            }
+
+            Vector3 localPos = loc.Pose.Position.FromFlippedZVector3f();
+            Quaternion localRot = loc.Pose.Orientation.FromFlippedZQuatf();
+            if (space != null)
+            {
+                _metaPoses[i] = new Pose(space.TransformPoint(localPos), space.rotation * localRot);
+            }
+            else
+            {
+                _metaPoses[i] = new Pose(localPos, localRot);
+            }
+
+            _metaValid[i] = true;
+        }
+    }
+
+    private void FillPicoMappedFromState()
+    {
         var entries = BodyJointMap.Entries;
         var space = TrackingSpace;
-        int validCount = 0;
+        bool fullBody = _mode == TrackingData.BodyMode.Full;
 
         for (int role = 0; role < BodyJointMap.PicoRoleCount; role++)
         {
@@ -193,7 +252,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _picoPoses[role] = Pose.identity;
 
             string metaName = entries[role].MetaBone;
-            bool fullBody = _mode == TrackingData.BodyMode.Full;
             if (!BodyJointMap.TryResolveBoneId(metaName, fullBody, out var boneId))
             {
                 continue;
@@ -225,14 +283,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
             }
 
             _picoValid[role] = true;
-            validCount++;
         }
-
-        _hasSample = validCount > 0;
-        _statusMessage = _hasSample
-            ? ("OK " + _mode + " valid=" + validCount + "/24")
-            : ("Tracking " + _mode + " but no valid mapped joints");
-        return _hasSample;
     }
 
     private void ClearPicoSlots()
@@ -241,6 +292,16 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _picoPoses[i] = Pose.identity;
             _picoValid[i] = false;
+        }
+    }
+
+    private void ClearMetaSlots()
+    {
+        _metaCount = 0;
+        for (int i = 0; i < MetaFullJointCount; i++)
+        {
+            _metaPoses[i] = Pose.identity;
+            _metaValid[i] = false;
         }
     }
 }

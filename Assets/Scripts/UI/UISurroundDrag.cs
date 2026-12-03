@@ -28,6 +28,9 @@ public class UISurroundDrag : MonoBehaviour, IPointerDownHandler, IPointerUpHand
     /// </summary>
     private void Awake()
     {
+        // Ensure Meta stick locomotion cannot drag TrackingSpace (panel would look glued to HMD).
+        DisableMetaStickLocomotion.Apply();
+
         if (Camera.main != null && Target != null)
         {
             var cam = Camera.main.transform;
@@ -41,7 +44,7 @@ public class UISurroundDrag : MonoBehaviour, IPointerDownHandler, IPointerUpHand
                 flatFwd.Normalize();
             }
 
-            // Slightly below headset so the panel sits nearer visual center with UIOperate offset.
+            // One-shot room placement only — then world-lock (see PanelStickFreeze).
             Target.position = cam.position + Vector3.down * 0.5f;
             Target.rotation = Quaternion.LookRotation(flatFwd, Vector3.up);
         }
@@ -55,7 +58,15 @@ public class UISurroundDrag : MonoBehaviour, IPointerDownHandler, IPointerUpHand
             }
 
             freeze.Target = Target;
+            freeze.CaptureWorldPosition();
         }
+    }
+
+    private void Start()
+    {
+        DisableMetaStickLocomotion.Apply();
+        var freeze = Target != null ? Target.GetComponent<PanelStickFreeze>() : null;
+        freeze?.CaptureWorldPosition();
     }
 
     public void OnPointerDown(PointerEventData eventData)
