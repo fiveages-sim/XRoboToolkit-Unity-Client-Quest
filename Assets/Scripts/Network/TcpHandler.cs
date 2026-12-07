@@ -298,6 +298,9 @@ namespace Robot
                                   TrackingData.BodyModeValue != TrackingData.BodyMode.None;
                 if (highRate && headOrController)
                 {
+                    // Get() is skipped while Immediate sampler publishes; still poll
+                    // controller valid edges so recover haptic / publish-gate stay live.
+                    _trackingData.PollControllerValidEdgesForHighRate();
                     if (handOrBody)
                     {
                         _trackingData.RefreshHandBodyCachesForHighRate();

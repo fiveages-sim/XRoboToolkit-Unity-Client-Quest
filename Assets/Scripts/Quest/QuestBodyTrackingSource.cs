@@ -63,6 +63,11 @@ public class QuestBodyTrackingSource : MonoBehaviour
     {
         Instance = this;
         BodyJointMap.EnsureLoaded();
+        if (GetComponent<BodyJointMapHotReload>() == null)
+        {
+            gameObject.AddComponent<BodyJointMapHotReload>();
+        }
+
         ClearPicoSlots();
         ClearMetaSlots();
     }
@@ -281,6 +286,11 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _picoValid[role] = false;
             _picoPoses[role] = Pose.identity;
+
+            if (!entries[role].Enabled)
+            {
+                continue;
+            }
 
             string metaName = entries[role].MetaBone;
             if (!BodyJointMap.TryResolveBoneId(metaName, fullBody, out var boneId))

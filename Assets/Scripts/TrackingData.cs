@@ -84,6 +84,12 @@ namespace Robot
         private bool _hadValidRightController;
         private bool _leftValidStateInited;
         private bool _rightValidStateInited;
+        // Immediate high-rate valid can flicker; require a short hold before edge fires.
+        private const float ControllerValidDebounceSeconds = 0.08f;
+        private bool _leftValidCandidate;
+        private bool _rightValidCandidate;
+        private float _leftValidCandidateSince = -1f;
+        private float _rightValidCandidateSince = -1f;
 
         // Lightweight on-device counters (log every ~2s) so probe vs source is debuggable.
         private float _gateLogDeadline;
@@ -790,6 +796,23 @@ namespace Robot
             return fp;
         }
 
+        /// <summary>
+        /// Main-thread only. High-rate teleop skips <see cref="Get"/>, so call this each
+        /// frame while the Immediate sampler owns Head/Controller publishing.
+        /// </summary>
+        public void PollControllerValidEdgesForHighRate()
+        {
+            if (!ControllerOn || questTrackingDataSource == null)
+            {
+                return;
+            }
+
+            HandleControllerValidEdge(
+                Handedness.Left, questTrackingDataSource.IsControllerActive(Handedness.Left));
+            HandleControllerValidEdge(
+                Handedness.Right, questTrackingDataSource.IsControllerActive(Handedness.Right));
+        }
+
         private void HandleControllerValidEdge(Handedness handedness, bool valid)
         {
             bool isLeft = handedness == Handedness.Left;
@@ -799,23 +822,59 @@ namespace Robot
                 if (isLeft)
                 {
                     _hadValidLeftController = valid;
+                    _leftValidCandidate = valid;
+                    _leftValidCandidateSince = Time.unscaledTime;
                     _leftValidStateInited = true;
                 }
                 else
                 {
                     _hadValidRightController = valid;
+                    _rightValidCandidate = valid;
+                    _rightValidCandidateSince = Time.unscaledTime;
                     _rightValidStateInited = true;
                 }
 
                 return;
             }
 
-            bool wasValid = isLeft ? _hadValidLeftController : _hadValidRightController;
-            if (wasValid != valid)
+            // Debounce raw valid so Immediate flicker does not spam gate reset / haptic.
+            if (isLeft)
             {
-                // Force a Tracking packet on lose/regain so PC drops or refreshes that side.
-                ResetPublishGate();
+                if (valid != _leftValidCandidate)
+                {
+                    _leftValidCandidate = valid;
+                    _leftValidCandidateSince = Time.unscaledTime;
+                    return;
+                }
+
+                if (Time.unscaledTime - _leftValidCandidateSince < ControllerValidDebounceSeconds)
+                {
+                    return;
+                }
             }
+            else
+            {
+                if (valid != _rightValidCandidate)
+                {
+                    _rightValidCandidate = valid;
+                    _rightValidCandidateSince = Time.unscaledTime;
+                    return;
+                }
+
+                if (Time.unscaledTime - _rightValidCandidateSince < ControllerValidDebounceSeconds)
+                {
+                    return;
+                }
+            }
+
+            bool wasValid = isLeft ? _hadValidLeftController : _hadValidRightController;
+            if (wasValid == valid)
+            {
+                return;
+            }
+
+            // Force a Tracking packet on lose/regain so PC drops or refreshes that side.
+            ResetPublishGate();
 
             if (!wasValid && valid && questTrackingDataSource != null)
             {

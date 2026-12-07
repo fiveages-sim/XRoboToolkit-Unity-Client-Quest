@@ -1,0 +1,23 @@
+# Path B → ATM dry-run params for preview_atm_wholebody.py
+#
+# App BodyJointMap.json already baked robot_fit (1.5 / 1.25 / 1.4, z+0.15).
+# ATM / this preview MUST keep scales at 1 and offset 0 — otherwise double deform.
+# hand_to_ee_* matches ATM default.yaml (true Pico / Path B same).
+#
+# chassis_mode:
+#   locked   — targets stick to base_footprint (safe structure check)
+#   tracking — freeze anchor; walk should move PREVIEW base_tgt
+
+chassis_mode: locked
+
+body_length_scale: 1.0
+shoulder_width_scale: 1.0
+arm_length_scale: 1.0
+human_to_robot_offset_xyz: [0.0, 0.0, 0.0]
+body_anchor_lambda: 1.0
+body_src_to_ee_rpy_deg: [0.0, 0.0, 0.0]
+head_src_to_ee_rpy_deg: [0.0, 0.0, 0.0]
+hand_to_ee_rpy_deg_left: [-90.0, 0.0, 0.0]
+hand_to_ee_rpy_deg_right: [90.0, 0.0, 0.0]
+body_ee_source: wrist
+arm_yaw_offset_deg: 0.0

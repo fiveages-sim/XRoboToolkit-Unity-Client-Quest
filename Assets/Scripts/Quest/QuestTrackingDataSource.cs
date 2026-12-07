@@ -18,13 +18,17 @@ public class QuestTrackingDataSource : MonoBehaviour
     public OVRControllerVisual leftControllerVisual;
     public OVRControllerVisual rightControllerVisual;
 
-    private const float RecoverHapticSeconds = 0.5f;
-    private const float RecoverHapticFrequency = 0.4f;
-    private const float RecoverHapticAmplitude = 0.55f;
+    // Meta simple haptics: frequency must be 1 to enable; amplitude is the feel strength.
+    private const float RecoverHapticSeconds = 0.45f;
+    private const float RecoverHapticFrequency = 1f;
+    private const float RecoverHapticAmplitude = 1f;
+    private const float RecoverHapticCooldownSeconds = 0.35f;
 
     private Transform _trackingSpace;
     private float _leftHapticUntil = -1f;
     private float _rightHapticUntil = -1f;
+    private float _leftHapticLastPulse = -999f;
+    private float _rightHapticLastPulse = -999f;
 
     private Transform TrackingSpace
     {
@@ -175,18 +179,36 @@ public class QuestTrackingDataSource : MonoBehaviour
     }
 
     /// <summary>
-    /// Short confirmation buzz (0.5s) as soon as tracking recovers (table → pick up).
+    /// Short confirmation buzz as soon as tracking recovers (table → pick up).
+    /// Cooldown avoids Immediate-pose flicker retriggering a weak stutter.
     /// </summary>
     public void PulseRecoverHaptic(Handedness handedness)
     {
-        float until = Time.unscaledTime + RecoverHapticSeconds;
+        float now = Time.unscaledTime;
         if (handedness == Handedness.Left)
         {
-            _leftHapticUntil = until;
+            if (now - _leftHapticLastPulse < RecoverHapticCooldownSeconds)
+            {
+                return;
+            }
+
+            _leftHapticLastPulse = now;
+            _leftHapticUntil = now + RecoverHapticSeconds;
+            // Apply once immediately so a hitch before next Update still starts the motor.
+            OVRInput.SetControllerVibration(
+                RecoverHapticFrequency, RecoverHapticAmplitude, OVRInput.Controller.LTouch);
         }
         else
         {
-            _rightHapticUntil = until;
+            if (now - _rightHapticLastPulse < RecoverHapticCooldownSeconds)
+            {
+                return;
+            }
+
+            _rightHapticLastPulse = now;
+            _rightHapticUntil = now + RecoverHapticSeconds;
+            OVRInput.SetControllerVibration(
+                RecoverHapticFrequency, RecoverHapticAmplitude, OVRInput.Controller.RTouch);
         }
     }
 
