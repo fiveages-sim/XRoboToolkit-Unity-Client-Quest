@@ -3,14 +3,27 @@ using UnityEngine;
 
 /// <summary>
 /// Meta IOBT sample path: StartBodyTracking2(Upper/Full) → GetBodyState4 →
-/// Pico 24 slots via <see cref="BodyJointMap"/>, plus optional full Meta raw (70/84).
+/// Pico 24 slots via <see cref="BodyJointMap"/>.
+/// Rejects joints without PositionValid or with absurd |p|; auto-restarts IOBT
+/// if pelvis/spine3 stay bad past a debounce (with cooldown).
 /// </summary>
 public class QuestBodyTrackingSource : MonoBehaviour
 {
-    public const int MetaUpperJointCount = 70; // Body_End
-    public const int MetaFullJointCount = 84; // FullBody_End
-
     public static QuestBodyTrackingSource Instance { get; private set; }
+
+    [Header("Sanity gates")]
+    [Tooltip("Require Meta PositionValid (do not publish pose from OrientationValid alone).")]
+    public bool requirePositionValid = true;
+
+    [Tooltip("Reject joint if |position| (tracking-space) exceeds this many metres.")]
+    public float maxAbsPositionM = 10f;
+
+    [Header("IOBT auto-restart")]
+    [Tooltip("If pelvis or spine3 stay invalid this long, Stop+Start body tracking.")]
+    public float coreBadRestartSec = 1.5f;
+
+    [Tooltip("Minimum seconds between automatic IOBT restarts.")]
+    public float iobtRestartCooldownSec = 5f;
 
     private TrackingData.BodyMode _mode = TrackingData.BodyMode.None;
     private bool _highFidelity;
@@ -18,15 +31,17 @@ public class QuestBodyTrackingSource : MonoBehaviour
     private OVRPlugin.BodyState _bodyState;
     private readonly Pose[] _picoPoses = new Pose[BodyJointMap.PicoRoleCount];
     private readonly bool[] _picoValid = new bool[BodyJointMap.PicoRoleCount];
-    private readonly Pose[] _metaPoses = new Pose[MetaFullJointCount];
-    private readonly bool[] _metaValid = new bool[MetaFullJointCount];
-    private int _metaCount;
     private bool _hasSample;
     private bool _picoInRobotFrame;
     private Pose _footprintPose = Pose.identity;
     private bool _footprintValid;
     private string _footprintVariant;
     private string _statusMessage = "Body tracking off";
+
+    private float _coreBadSinceUnscaled = -1f;
+    private float _nextIobtRestartUnscaled;
+    private float _nextRejectLogUnscaled;
+    private int _rejectCountFrame;
 
     public TrackingData.BodyMode Mode => _mode;
     public bool HasSample => _hasSample;
@@ -35,9 +50,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
     public bool[] PicoValid => _picoValid;
     /// <summary>True when Pico24 already includes OpenXR→robot + yaml frame pipeline.</summary>
     public bool PicoInRobotFrame => _picoInRobotFrame;
-    public Pose[] MetaPoses => _metaPoses;
-    public bool[] MetaValid => _metaValid;
-    public int MetaCount => _metaCount;
     public bool FootprintValid => _footprintValid;
     public Pose FootprintPose => _footprintPose;
     public string FootprintVariant => _footprintVariant;
@@ -69,7 +81,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
         }
 
         ClearPicoSlots();
-        ClearMetaSlots();
     }
 
     /// <summary>Find or create on the QuestTrackingDataSource object (or a dedicated GO).</summary>
@@ -141,8 +152,8 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
-            ClearMetaSlots();
             MetaPicoBodyFramePipeline.ResetFootprintFilter();
+            ResetCoreBadTimer();
             return true;
         }
 
@@ -157,12 +168,12 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "StartBodyTracking2 failed (" + mode + ")";
             Debug.LogError("[QuestBodyTracking] " + _statusMessage);
             ClearPicoSlots();
-            ClearMetaSlots();
             return false;
         }
 
         _mode = mode;
         ApplyFidelity();
+        ResetCoreBadTimer();
         _statusMessage = "Body tracking " + mode + ApplyFidelityOkLabel();
         Debug.Log("[QuestBodyTracking] Started " + mode);
         return true;
@@ -185,7 +196,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
     }
 
     /// <summary>
-    /// Sample Meta body into Pico 24 + full Meta raw buffers.
+    /// Sample Meta body into Pico 24 slots.
     /// </summary>
     public bool TrySample()
     {
@@ -205,12 +216,15 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "GetBodyState4 failed / no joints";
             _hasSample = false;
             ClearPicoSlots();
-            ClearMetaSlots();
+            NoteCoreBad(true);
+            MaybeAutoRestartIobt("GetBodyState4 failed");
             return false;
         }
 
-        FillMetaRawFromState();
+        _rejectCountFrame = 0;
         FillPicoMappedFromState();
+        NoteCoreBad(!RoleValid(0) || !RoleValid(9));
+        MaybeAutoRestartIobt("core pelvis/spine3 invalid");
 
         // Full robot-frame bridge only when PC skips openxr_to_robot.
         _picoInRobotFrame = MetaPicoBodyFramePipeline.Apply(
@@ -238,42 +252,12 @@ public class QuestBodyTrackingSource : MonoBehaviour
             }
         }
 
-        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24 meta=" + _metaCount +
+        _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24" +
                          (_picoInRobotFrame ? " robotFrame" :
                              (boneAligned ? " trackerFit" : "")) +
-                         (_footprintValid ? (" fp=" + _footprintVariant) : "");
+                         (_footprintValid ? (" fp=" + _footprintVariant) : "") +
+                         (_rejectCountFrame > 0 ? (" rej=" + _rejectCountFrame) : "");
         return true;
-    }
-
-    private void FillMetaRawFromState()
-    {
-        ClearMetaSlots();
-        int want = _mode == TrackingData.BodyMode.Full ? MetaFullJointCount : MetaUpperJointCount;
-        int available = _bodyState.JointLocations.Length;
-        _metaCount = Mathf.Min(want, available, MetaFullJointCount);
-        var space = TrackingSpace;
-
-        for (int i = 0; i < _metaCount; i++)
-        {
-            var loc = _bodyState.JointLocations[i];
-            if (!loc.PositionValid && !loc.OrientationValid)
-            {
-                continue;
-            }
-
-            Vector3 localPos = loc.Pose.Position.FromFlippedZVector3f();
-            Quaternion localRot = loc.Pose.Orientation.FromFlippedZQuatf();
-            if (space != null)
-            {
-                _metaPoses[i] = new Pose(space.TransformPoint(localPos), space.rotation * localRot);
-            }
-            else
-            {
-                _metaPoses[i] = new Pose(localPos, localRot);
-            }
-
-            _metaValid[i] = true;
-        }
     }
 
     private void FillPicoMappedFromState()
@@ -281,6 +265,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
         var entries = BodyJointMap.Entries;
         var space = TrackingSpace;
         bool fullBody = _mode == TrackingData.BodyMode.Full;
+        float maxAbs = Mathf.Max(0.5f, maxAbsPositionM);
 
         for (int role = 0; role < BodyJointMap.PicoRoleCount; role++)
         {
@@ -305,26 +290,155 @@ public class QuestBodyTrackingSource : MonoBehaviour
             }
 
             var loc = _bodyState.JointLocations[index];
-            if (!loc.PositionValid && !loc.OrientationValid)
+            if (requirePositionValid)
+            {
+                if (!loc.PositionValid)
+                {
+                    CountReject(role, "no PositionValid");
+                    continue;
+                }
+            }
+            else if (!loc.PositionValid && !loc.OrientationValid)
             {
                 continue;
             }
 
             Vector3 localPos = loc.Pose.Position.FromFlippedZVector3f();
-            Quaternion localRot = loc.Pose.Orientation.FromFlippedZQuatf();
+            if (!IsFinite(localPos) || AbsMax(localPos) > maxAbs)
+            {
+                CountReject(role, "local |p|=" + AbsMax(localPos).ToString("G3"));
+                continue;
+            }
+
+            Quaternion localRot = loc.OrientationValid
+                ? loc.Pose.Orientation.FromFlippedZQuatf()
+                : Quaternion.identity;
+            if (loc.OrientationValid && !IsFinite(localRot))
+            {
+                CountReject(role, "bad orientation");
+                continue;
+            }
+
+            Pose world;
             if (space != null)
             {
-                _picoPoses[role] = new Pose(
+                world = new Pose(
                     space.TransformPoint(localPos),
-                    space.rotation * localRot);
+                    loc.OrientationValid ? space.rotation * localRot : space.rotation);
             }
             else
             {
-                _picoPoses[role] = new Pose(localPos, localRot);
+                world = new Pose(localPos, localRot);
             }
 
+            if (!IsFinite(world.position) || AbsMax(world.position) > maxAbs)
+            {
+                CountReject(role, "world |p|=" + AbsMax(world.position).ToString("G3"));
+                continue;
+            }
+
+            _picoPoses[role] = world;
             _picoValid[role] = true;
         }
+    }
+
+    private void NoteCoreBad(bool bad)
+    {
+        if (!bad)
+        {
+            ResetCoreBadTimer();
+            return;
+        }
+
+        if (_coreBadSinceUnscaled < 0f)
+        {
+            _coreBadSinceUnscaled = Time.unscaledTime;
+        }
+    }
+
+    private void ResetCoreBadTimer()
+    {
+        _coreBadSinceUnscaled = -1f;
+    }
+
+    private void MaybeAutoRestartIobt(string reason)
+    {
+        if (_mode == TrackingData.BodyMode.None || coreBadRestartSec <= 0f)
+        {
+            return;
+        }
+
+        if (_coreBadSinceUnscaled < 0f)
+        {
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        if (now - _coreBadSinceUnscaled < coreBadRestartSec)
+        {
+            return;
+        }
+
+        if (now < _nextIobtRestartUnscaled)
+        {
+            return;
+        }
+
+        var keep = _mode;
+        Debug.LogWarning(
+            "[QuestBodyTracking] Auto-restart IOBT after " +
+            (now - _coreBadSinceUnscaled).ToString("F1") + "s core-bad (" + reason + ")");
+        _nextIobtRestartUnscaled = now + Mathf.Max(1f, iobtRestartCooldownSec);
+        ResetCoreBadTimer();
+
+        if (!SetMode(TrackingData.BodyMode.None) || !SetMode(keep))
+        {
+            Debug.LogError("[QuestBodyTracking] Auto-restart IOBT failed to restore " + keep);
+            _statusMessage = "IOBT restart failed";
+            return;
+        }
+
+        _statusMessage = "IOBT restarted (" + keep + ")";
+    }
+
+    private void CountReject(int role, string why)
+    {
+        _rejectCountFrame++;
+        float now = Time.unscaledTime;
+        if (now < _nextRejectLogUnscaled)
+        {
+            return;
+        }
+
+        _nextRejectLogUnscaled = now + 2f;
+        Debug.LogWarning(
+            "[QuestBodyTracking] reject role=" + role + " " + why +
+            " (throttle 2s; more rejects may be silent)");
+    }
+
+    private bool RoleValid(int role)
+    {
+        return role >= 0 && role < _picoValid.Length && _picoValid[role];
+    }
+
+    private static float AbsMax(Vector3 v)
+    {
+        return Mathf.Max(Mathf.Abs(v.x), Mathf.Max(Mathf.Abs(v.y), Mathf.Abs(v.z)));
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+    }
+
+    private static bool IsFinite(Quaternion q)
+    {
+        return IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+    }
+
+    private static bool IsFinite(float f)
+    {
+        return !float.IsNaN(f) && !float.IsInfinity(f);
     }
 
     private void ClearPicoSlots()
@@ -337,16 +451,6 @@ public class QuestBodyTrackingSource : MonoBehaviour
         {
             _picoPoses[i] = Pose.identity;
             _picoValid[i] = false;
-        }
-    }
-
-    private void ClearMetaSlots()
-    {
-        _metaCount = 0;
-        for (int i = 0; i < MetaFullJointCount; i++)
-        {
-            _metaPoses[i] = Pose.identity;
-            _metaValid[i] = false;
         }
     }
 }

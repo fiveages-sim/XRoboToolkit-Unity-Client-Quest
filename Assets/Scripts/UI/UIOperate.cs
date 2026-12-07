@@ -34,8 +34,6 @@ public class UIOperate : MonoBehaviour
     public TcpHandler TcpHandler;
     public Text BodyInfo;
     public Toggle HighAccuracy;
-    [Tooltip("Scene toggle under Body/Accuracy (MetaRawBody). Also sends BodyMeta 70/84; Body stays Pico24.")]
-    public Toggle MetaRawBodyTog;
     public Text Version;
     public Button ReconnectBtn;
     public Toggle NetshareTog;
@@ -91,19 +89,6 @@ public class UIOperate : MonoBehaviour
 
             HighAccuracy.onValueChanged.AddListener(OnHighAccuracy);
             RefreshHighAccuracyInteractable();
-        }
-
-        if (MetaRawBodyTog != null)
-        {
-            MetaRawBodyTog.onValueChanged.AddListener(OnMetaRawBodyTog);
-            TrackingData.SetSendMetaRawBody(MetaRawBodyTog.isOn);
-            RefreshMetaRawInteractable();
-        }
-        else
-        {
-            Debug.LogWarning(
-                "[UIOperate] MetaRawBodyTog is not assigned in the scene. " +
-                "Assign Accuracy/MetaRawBody in the Inspector.");
         }
 
         ReconnectBtn.onClick.AddListener(OnReconnectBtn);
@@ -613,18 +598,6 @@ public class UIOperate : MonoBehaviour
         }
     }
 
-    private void OnMetaRawBodyTog(bool on)
-    {
-        TrackingData.SetSendMetaRawBody(on);
-        RefreshBodyTrackNumLabel();
-        if (TcpHandler != null)
-        {
-            TcpHandler.ResetTrackingPublishGate();
-        }
-
-        Debug.Log("MetaRawBody=" + on);
-    }
-
     /// <summary>
     /// High-Acc stays visible; greyed out while Body mode is None (fidelity only applies to body).
     /// </summary>
@@ -639,22 +612,6 @@ public class UIOperate : MonoBehaviour
         HighAccuracy.interactable = bodyOn;
     }
 
-    private void RefreshMetaRawInteractable()
-    {
-        if (MetaRawBodyTog == null)
-        {
-            return;
-        }
-
-        bool bodyOn = bodyModeDrop != null && bodyModeDrop.value > 0;
-        MetaRawBodyTog.interactable = bodyOn;
-        if (!bodyOn && MetaRawBodyTog.isOn)
-        {
-            MetaRawBodyTog.SetIsOnWithoutNotify(false);
-            TrackingData.SetSendMetaRawBody(false);
-        }
-    }
-
     private void RefreshBodyTrackNumLabel()
     {
         if (TrackNum == null || bodyModeDrop == null)
@@ -662,25 +619,7 @@ public class UIOperate : MonoBehaviour
             return;
         }
 
-        if (bodyModeDrop.value <= 0)
-        {
-            TrackNum.text = "";
-            return;
-        }
-
-        bool raw = TrackingData.SendMetaRawBody;
-        var mode = (TrackingData.BodyMode)bodyModeDrop.value;
-        if (raw)
-        {
-            int n = mode == TrackingData.BodyMode.Full
-                ? QuestBodyTrackingSource.MetaFullJointCount
-                : QuestBodyTrackingSource.MetaUpperJointCount;
-            TrackNum.text = "Body Pico24 + Meta " + n;
-        }
-        else
-        {
-            TrackNum.text = "Pico24 map";
-        }
+        TrackNum.text = bodyModeDrop.value <= 0 ? "" : "Pico24 map";
     }
 
     private void UpdateBodyTracking()
@@ -720,7 +659,6 @@ public class UIOperate : MonoBehaviour
         }
 
         RefreshHighAccuracyInteractable();
-        RefreshMetaRawInteractable();
         RefreshBodyTrackNumLabel();
 
         if (BodyInfo != null)
@@ -729,8 +667,7 @@ public class UIOperate : MonoBehaviour
             BodyInfo.color = ok ? Color.white : Color.red;
         }
 
-        Debug.Log("UpdateBodyTracking " + mode + " ok=" + ok +
-                  " metaRaw=" + TrackingData.SendMetaRawBody);
+        Debug.Log("UpdateBodyTracking " + mode + " ok=" + ok);
         if (TcpHandler != null)
         {
             TcpHandler.ResetTrackingPublishGate();

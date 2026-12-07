@@ -12,13 +12,6 @@ namespace Robot
         public static BodyMode BodyModeValue { get; private set; }
 
         /// <summary>
-        /// When true with body mode on: also send Meta raw 70/84 as <c>BodyMeta</c>
-        /// (<c>source=meta_raw</c>). <c>Body</c> stays Pico-mapped 24 so PC SDK
-        /// <c>get_body_joints_pose</c> (hard-capped at 24) keeps working.
-        /// </summary>
-        public static bool SendMetaRawBody { get; private set; }
-
-        /// <summary>
         /// Teleop publish target for Head / Controller / Hand / Body (Hz panel).
         /// 0 = every Update / sampler tick (uncapped). Body unique rate is still
         /// limited by main-thread Meta IOBT; high-rate packets republish last Body/Hand.
@@ -31,7 +24,6 @@ namespace Robot
         }
 
         private JsonData _bodyTrackingJson = new JsonData();
-        private JsonData _bodyMetaJson = new JsonData();
         private JsonData _bodyFootprintJson = new JsonData();
         private JsonData _controllerDataJson = new JsonData();
         private JsonData _leftControllerJson = new JsonData();
@@ -72,7 +64,6 @@ namespace Robot
         private readonly object _handBodyCacheLock = new object();
         private string _highRateHandJson;
         private string _highRateBodyJson;
-        private string _highRateBodyMetaJson;
         private string _highRateBodyFootprintJson;
         private bool _highRateHandReady;
         private bool _highRateBodyReady;
@@ -148,11 +139,6 @@ namespace Robot
             BodyModeValue = mode;
         }
 
-        public static void SetSendMetaRawBody(bool on)
-        {
-            SendMetaRawBody = on;
-        }
-
         /// <summary>Obsolete alias — prefer <see cref="SetBodyMode"/>.</summary>
         public static void SetTrackingType(BodyMode mode)
         {
@@ -202,7 +188,6 @@ namespace Robot
                 _highRateBodyReady = false;
                 _highRateHandJson = null;
                 _highRateBodyJson = null;
-                _highRateBodyMetaJson = null;
             }
         }
 
@@ -240,7 +225,6 @@ namespace Robot
                 if (_bodyJsonReady)
                 {
                     string bodyJson = _bodyTrackingJson.ToJson();
-                    string bodyMetaJson = SendMetaRawBody ? _bodyMetaJson.ToJson() : null;
                     string bodyFpJson =
                         _bodyFootprintJson.ContainsKey("v") && (int)_bodyFootprintJson["v"] == 1
                             ? _bodyFootprintJson.ToJson()
@@ -248,7 +232,6 @@ namespace Robot
                     lock (_handBodyCacheLock)
                     {
                         _highRateBodyJson = bodyJson;
-                        _highRateBodyMetaJson = bodyMetaJson;
                         _highRateBodyFootprintJson = bodyFpJson;
                         _highRateBodyReady = true;
                     }
@@ -261,7 +244,6 @@ namespace Robot
                 {
                     _highRateBodyReady = false;
                     _highRateBodyJson = null;
-                    _highRateBodyMetaJson = null;
                     _highRateBodyFootprintJson = null;
                 }
             }
@@ -411,36 +393,12 @@ namespace Robot
                         totalData.Remove("BodyFootprint");
                     }
 
-                    if (SendMetaRawBody)
-                    {
-                        totalData["BodyMeta"] = _bodyMetaJson;
-                        // Occasional on-device proof that BodyMeta is on the wire.
-                        if (Time.frameCount % 180 == 0)
-                        {
-                            int metaLen = 0;
-                            if (_bodyMetaJson.ContainsKey("len"))
-                            {
-                                metaLen = (int)_bodyMetaJson["len"];
-                            }
-
-                            Debug.Log(
-                                "[TrackingData] publish Body+BodyMeta metaLen=" + metaLen +
-                                " bodySource=" +
-                                (_bodyTrackingJson.ContainsKey("source")
-                                    ? _bodyTrackingJson["source"].ToString()
-                                    : "?") +
-                                " frame=" +
-                                (_bodyTrackingJson.ContainsKey("frame")
-                                    ? _bodyTrackingJson["frame"].ToString()
-                                    : "?"));
-                        }
-                    }
-                    else if (totalData.ContainsKey("BodyMeta"))
+                    // Legacy keys from earlier Meta-Raw / dual-wire experiments.
+                    if (totalData.ContainsKey("BodyMeta"))
                     {
                         totalData.Remove("BodyMeta");
                     }
 
-                    // Legacy key from earlier Meta-Raw-in-Body experiment.
                     if (totalData.ContainsKey("BodyPico"))
                     {
                         totalData.Remove("BodyPico");
@@ -516,7 +474,6 @@ namespace Robot
         /// <summary>
         /// Always fill Pico-shaped <c>Body.joints[24]</c> for PC SDK / teleop.
         /// When frame pipeline is on, Body is already robot-frame (skip Z-flip).
-        /// Meta Raw on: also fill <c>BodyMeta</c> with Meta 70/84 (<c>source=meta_raw</c>).
         /// </summary>
         private ulong FillBodyJsonData()
         {
@@ -525,7 +482,6 @@ namespace Robot
             long tNs = Utils.GetCurrentTimestamp();
             ulong fp = 14695981039346656037UL;
             fp = MixContentFp(fp, (long)BodyModeValue);
-            fp = MixContentFp(fp, SendMetaRawBody ? 1L : 0L);
             fp = MixContentFp(fp, source.PicoInRobotFrame ? 1L : 0L);
 
             // Robot-frame Body already went UnityLH→OpenXR→robot + yaml pipeline.
@@ -563,26 +519,6 @@ namespace Robot
                 _bodyFootprintJson["p"] = IdentityPoseStr;
             }
 
-            if (SendMetaRawBody)
-            {
-                // Compact Meta joints (no va/wva) — PC SDK stateJson was only 16KiB;
-                // full Body+BodyMeta with va/wva overflows and truncates mid-JSON.
-                // BodyMeta stays OpenXR wire (ConvertHandedness) for bridge/calibration.
-                FillJointArrayJson(
-                    ref _bodyMetaJson,
-                    source.MetaPoses,
-                    source.MetaValid,
-                    source.MetaCount,
-                    tNs,
-                    ref fp,
-                    omitVaWva: true,
-                    convertHandedness: true);
-                _bodyMetaJson["len"] = source.MetaCount;
-                _bodyMetaJson["source"] = "meta_raw";
-                _bodyMetaJson["jointSet"] =
-                    BodyModeValue == BodyMode.Full ? "FullBody" : "UpperBody";
-            }
-
             return fp;
         }
 
@@ -608,7 +544,7 @@ namespace Robot
                 root["joints"] = joints;
             }
 
-            // Shrink leftover longer arrays when switching Meta raw → Pico24.
+            // Shrink leftover longer arrays when joint count decreases.
             while (joints.Count > count)
             {
                 joints.Remove(joints[joints.Count - 1]);
@@ -1225,7 +1161,6 @@ namespace Robot
 
             string handJson = null;
             string bodyJson = null;
-            string bodyMetaJson = null;
             string bodyFootprintJson = null;
             bool attachHand;
             bool attachBody;
@@ -1242,7 +1177,6 @@ namespace Robot
                 if (attachBody)
                 {
                     bodyJson = _highRateBodyJson;
-                    bodyMetaJson = _highRateBodyMetaJson;
                     bodyFootprintJson = _highRateBodyFootprintJson;
                 }
             }
@@ -1305,11 +1239,6 @@ namespace Robot
                 if (attachBody)
                 {
                     total["Body"] = JsonMapper.ToObject(bodyJson);
-                    if (!string.IsNullOrEmpty(bodyMetaJson))
-                    {
-                        total["BodyMeta"] = JsonMapper.ToObject(bodyMetaJson);
-                    }
-
                     if (!string.IsNullOrEmpty(bodyFootprintJson))
                     {
                         total["BodyFootprint"] = JsonMapper.ToObject(bodyFootprintJson);
@@ -1356,7 +1285,7 @@ namespace Robot
 
         /// <summary>
         /// Meta body tracking mode. Dropdown: None / Upper / Full.
-        /// Body JSON is always Pico 24; Meta Raw toggle also sends Meta 70/84 as BodyMeta.
+        /// Body JSON is always Pico-mapped 24 (<c>source=pico24</c>).
         /// </summary>
         public enum BodyMode
         {
