@@ -9,7 +9,22 @@ namespace Robot
         public static bool HeadOn { get; private set; }
         public static bool ControllerOn { get; private set; }
         public static bool HandTrackingOn { get; private set; }
+        public static BodyMode BodyModeValue { get; private set; }
 
+        /// <summary>
+        /// Teleop publish target for Head / Controller / Hand / Body (Hz panel).
+        /// 0 = every Update / sampler tick (uncapped). Body unique rate is still
+        /// limited by main-thread Meta IOBT; high-rate packets republish last Body/Hand.
+        /// </summary>
+        public static int TeleopSendHz { get; private set; } = 200;
+
+        public static void SetTeleopSendHz(int hz)
+        {
+            TeleopSendHz = Mathf.Max(0, hz);
+        }
+
+        private JsonData _bodyTrackingJson = new JsonData();
+        private JsonData _bodyFootprintJson = new JsonData();
         private JsonData _controllerDataJson = new JsonData();
         private JsonData _leftControllerJson = new JsonData();
         private JsonData _rightControllerJson = new JsonData();
@@ -23,32 +38,49 @@ namespace Robot
         // Reused buffers to avoid per-frame GC (Pico path reuses JsonData the same way).
         private readonly Pose[] _jointPoseBuffer = new Pose[26];
 
-        // Hand is heavier than head/controller; rebuild + attach Hand at most 60 Hz.
-        // Head/Controller still follow the display tick. Unchanged sources are omitted from
-        // the JSON (Pico B0 style) so PC keeps its cache — otherwise Hand would still look
-        // like ~120 Hz on ROS while only the cached blob was being resent with Head.
-        private const float HandSampleHz = 60f;
-        private const double HandSampleInterval = 1.0 / HandSampleHz;
+        // Hand/Body follow TeleopSendHz (TcpHandler gate + high-rate attach).
+        // Unchanged Head/Controller are omitted from JSON (Pico B0 style).
+        private const string IdentityPoseStr = "0,0,0,0,0,0,1";
+        private const string ZeroVaWvaStr = "0,0,0,0,0,0";
         // Quantize for publish gate / omit-unchanged (1 mm / ~0.05 quat unit).
         private const float ContentFpPosScale = 1000f;
         private const float ContentFpRotScale = 2000f;
         private const float ContentFpAxisScale = 100f;
 
-        private double _nextHandSampleUnscaled = -1.0;
         private bool _handJsonReady;
         private ulong _cachedHandContentFp;
+        private double _nextBodySampleUnscaled = -1.0;
+        private bool _bodyJsonReady;
+        private ulong _cachedBodyContentFp;
         private ulong _lastPublishedHeadFp;
         private ulong _lastPublishedControllerFp;
         private ulong _lastPublishedHandFp;
+        private ulong _lastPublishedBodyFp;
         private int _lastPublishedInput = int.MinValue;
         private bool _lastPublishedFocus = true;
         private bool _forceFullPublish = true;
+
+        // Main-thread Hand/Body JSON snapshots for the high-rate publish thread.
+        private readonly object _handBodyCacheLock = new object();
+        private string _highRateHandJson;
+        private string _highRateBodyJson;
+        private string _highRateBodyFootprintJson;
+        private bool _highRateHandReady;
+        private bool _highRateBodyReady;
+
+        private QuestBodyTrackingSource _questBodyTrackingSource;
 
         // Per-side Meta PositionValid edge (Pico: no pose ⇒ no stick).
         private bool _hadValidLeftController;
         private bool _hadValidRightController;
         private bool _leftValidStateInited;
         private bool _rightValidStateInited;
+        // Immediate high-rate valid can flicker; require a short hold before edge fires.
+        private const float ControllerValidDebounceSeconds = 0.08f;
+        private bool _leftValidCandidate;
+        private bool _rightValidCandidate;
+        private float _leftValidCandidateSince = -1f;
+        private float _rightValidCandidateSince = -1f;
 
         // Lightweight on-device counters (log every ~2s) so probe vs source is debuggable.
         private float _gateLogDeadline;
@@ -99,9 +131,40 @@ namespace Robot
             HandTrackingOn = on;
         }
 
+        /// <summary>
+        /// Sets Meta body mode (None / Upper / Full).
+        /// </summary>
+        public static void SetBodyMode(BodyMode mode)
+        {
+            BodyModeValue = mode;
+        }
+
+        /// <summary>Obsolete alias — prefer <see cref="SetBodyMode"/>.</summary>
+        public static void SetTrackingType(BodyMode mode)
+        {
+            SetBodyMode(mode);
+        }
+
         public static bool HasTracking
         {
-            get { return HeadOn || ControllerOn || HandTrackingOn; }
+            get
+            {
+                return HeadOn || ControllerOn || HandTrackingOn ||
+                       BodyModeValue != BodyMode.None;
+            }
+        }
+
+        private QuestBodyTrackingSource BodySource
+        {
+            get
+            {
+                if (_questBodyTrackingSource == null)
+                {
+                    _questBodyTrackingSource = QuestBodyTrackingSource.EnsureExists();
+                }
+
+                return _questBodyTrackingSource;
+            }
         }
 
         /// <summary>
@@ -112,18 +175,85 @@ namespace Robot
         {
             _forceFullPublish = true;
             _handJsonReady = false;
-            _nextHandSampleUnscaled = -1.0;
+            _bodyJsonReady = false;
+            _nextBodySampleUnscaled = -1.0;
             _lastPublishedHeadFp = 0;
             _lastPublishedControllerFp = 0;
             _lastPublishedHandFp = 0;
+            _lastPublishedBodyFp = 0;
             _lastPublishedInput = int.MinValue;
+            lock (_handBodyCacheLock)
+            {
+                _highRateHandReady = false;
+                _highRateBodyReady = false;
+                _highRateHandJson = null;
+                _highRateBodyJson = null;
+            }
+        }
+
+        /// <summary>
+        /// Main-thread only: refresh Hand/Body caches so the high-rate sampler can attach
+        /// them to Head/Controller packets (arriv follows TeleopSendHz; unique ≤ display).
+        /// </summary>
+        public void RefreshHandBodyCachesForHighRate()
+        {
+            if (HandTrackingOn)
+            {
+                _cachedHandContentFp = FillHandJsonData();
+                _handJsonReady = true;
+                string handJson = _handData.ToJson();
+                lock (_handBodyCacheLock)
+                {
+                    _highRateHandJson = handJson;
+                    _highRateHandReady = true;
+                }
+            }
+            else
+            {
+                _handJsonReady = false;
+                lock (_handBodyCacheLock)
+                {
+                    _highRateHandReady = false;
+                    _highRateHandJson = null;
+                }
+            }
+
+            if (BodyModeValue != BodyMode.None)
+            {
+                // Sample as often as TeleopSendHz allows on the main thread.
+                TryRefreshBodyJson();
+                if (_bodyJsonReady)
+                {
+                    string bodyJson = _bodyTrackingJson.ToJson();
+                    string bodyFpJson =
+                        _bodyFootprintJson.ContainsKey("v") && (int)_bodyFootprintJson["v"] == 1
+                            ? _bodyFootprintJson.ToJson()
+                            : null;
+                    lock (_handBodyCacheLock)
+                    {
+                        _highRateBodyJson = bodyJson;
+                        _highRateBodyFootprintJson = bodyFpJson;
+                        _highRateBodyReady = true;
+                    }
+                }
+            }
+            else
+            {
+                _bodyJsonReady = false;
+                lock (_handBodyCacheLock)
+                {
+                    _highRateBodyReady = false;
+                    _highRateBodyJson = null;
+                    _highRateBodyFootprintJson = null;
+                }
+            }
         }
 
         /// <summary>
         /// Gathers tracking data into <paramref name="totalData"/>.
-        /// Returns false when nothing needs publishing (all enabled sources unchanged and
-        /// Hand not on a 60 Hz sample tick). Unchanged Head/Controller are omitted from the
-        /// JSON; Hand is attached only on its 60 Hz sample ticks.
+        /// Returns false when nothing needs publishing (all enabled sources unchanged).
+        /// Unchanged Head/Controller are omitted from the JSON. Hand attaches on each
+        /// teleop sample tick (rate is gated by <see cref="TeleopSendHz"/> in TcpHandler).
         /// Pass <paramref name="omitUnchangedSources"/> = false for local recording dumps
         /// that need a full bundle every call.
         /// </summary>
@@ -154,21 +284,34 @@ namespace Robot
                 bool handSampledThisFrame = false;
                 if (handEnabled)
                 {
-                    // Recording wants every frame; teleop caps Hand attach at 60 Hz.
-                    if (!omitUnchangedSources)
-                    {
-                        _cachedHandContentFp = FillHandJsonData();
-                        _handJsonReady = true;
-                        handSampledThisFrame = true;
-                    }
-                    else
-                    {
-                        handSampledThisFrame = TryRefreshHandJson();
-                    }
+                    // Recording + teleop: sample Hand every Get(); TcpHandler throttles teleop Hz.
+                    _cachedHandContentFp = FillHandJsonData();
+                    _handJsonReady = true;
+                    handSampledThisFrame = true;
                 }
                 else
                 {
                     _handJsonReady = false;
+                }
+
+                bool bodyEnabled = BodyModeValue != BodyMode.None;
+                bool bodySampledThisFrame = false;
+                if (bodyEnabled)
+                {
+                    if (!omitUnchangedSources)
+                    {
+                        _cachedBodyContentFp = FillBodyJsonData();
+                        _bodyJsonReady = true;
+                        bodySampledThisFrame = true;
+                    }
+                    else
+                    {
+                        bodySampledThisFrame = TryRefreshBodyJson();
+                    }
+                }
+                else
+                {
+                    _bodyJsonReady = false;
                 }
 
                 // Evaluate after controller fill so valid-edge ResetPublishGate applies same frame.
@@ -178,16 +321,18 @@ namespace Robot
                                    (force || headFp != _lastPublishedHeadFp);
                 bool includeController = controllerEnabled &&
                                          (force || controllerFp != _lastPublishedControllerFp);
-                // Attach Hand only on sample ticks ⇒ wire Hand rate ≤ 60 Hz even while Head
-                // is publishing at display rate.
+                // Hand follows the same teleop tick as Head/Controller (TcpHandler Hz gate).
                 bool includeHand = handEnabled &&
                                    (handSampledThisFrame || !omitUnchangedSources);
+                bool includeBody = bodyEnabled &&
+                                   (bodySampledThisFrame || !omitUnchangedSources);
                 bool includeMeta = force ||
                                    focus != _lastPublishedFocus ||
                                    inputDevice != _lastPublishedInput;
 
                 if (omitUnchangedSources &&
-                    !includeHead && !includeController && !includeHand && !includeMeta)
+                    !includeHead && !includeController && !includeHand && !includeBody &&
+                    !includeMeta)
                 {
                     _gateSkips++;
                     MaybeLogGateStats();
@@ -235,6 +380,59 @@ namespace Robot
                     totalData.Remove("Hand");
                 }
 
+                if (includeBody)
+                {
+                    totalData["Body"] = _bodyTrackingJson;
+                    _lastPublishedBodyFp = _cachedBodyContentFp;
+                    if (_bodyFootprintJson.ContainsKey("v") && (int)_bodyFootprintJson["v"] == 1)
+                    {
+                        totalData["BodyFootprint"] = _bodyFootprintJson;
+                    }
+                    else if (totalData.ContainsKey("BodyFootprint"))
+                    {
+                        totalData.Remove("BodyFootprint");
+                    }
+
+                    // Legacy keys from earlier Meta-Raw / dual-wire experiments.
+                    if (totalData.ContainsKey("BodyMeta"))
+                    {
+                        totalData.Remove("BodyMeta");
+                    }
+
+                    if (totalData.ContainsKey("BodyPico"))
+                    {
+                        totalData.Remove("BodyPico");
+                    }
+                }
+                else
+                {
+                    if (totalData.ContainsKey("Body"))
+                    {
+                        totalData.Remove("Body");
+                    }
+
+                    if (totalData.ContainsKey("BodyMeta"))
+                    {
+                        totalData.Remove("BodyMeta");
+                    }
+
+                    if (totalData.ContainsKey("BodyFootprint"))
+                    {
+                        totalData.Remove("BodyFootprint");
+                    }
+
+                    if (totalData.ContainsKey("BodyPico"))
+                    {
+                        totalData.Remove("BodyPico");
+                    }
+                }
+
+                // Quest has no Pico Motion (external tracker SN) path.
+                if (totalData.ContainsKey("Motion"))
+                {
+                    totalData.Remove("Motion");
+                }
+
                 _lastPublishedFocus = focus;
                 _lastPublishedInput = inputDevice;
                 _forceFullPublish = false;
@@ -256,19 +454,156 @@ namespace Robot
             }
         }
 
-        /// <returns>True when Hand joints were rebuilt on this call (≤60 Hz).</returns>
-        private bool TryRefreshHandJson()
+        /// <returns>True when Body (Pico 24) was rebuilt on this call (follows TeleopSendHz).</returns>
+        private bool TryRefreshBodyJson()
         {
             double now = Time.unscaledTimeAsDouble;
-            if (!_handJsonReady || now >= _nextHandSampleUnscaled)
+            int hz = TeleopSendHz;
+            double interval = hz <= 0 ? 0.0 : 1.0 / hz;
+            if (!_bodyJsonReady || interval <= 0.0 || now >= _nextBodySampleUnscaled)
             {
-                _cachedHandContentFp = FillHandJsonData();
-                _handJsonReady = true;
-                _nextHandSampleUnscaled = now + HandSampleInterval;
+                _cachedBodyContentFp = FillBodyJsonData();
+                _bodyJsonReady = true;
+                _nextBodySampleUnscaled = interval <= 0.0 ? now : now + interval;
                 return true;
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Always fill Pico-shaped <c>Body.joints[24]</c> for PC SDK / teleop.
+        /// When frame pipeline is on, Body is already robot-frame (skip Z-flip).
+        /// </summary>
+        private ulong FillBodyJsonData()
+        {
+            var source = BodySource;
+            source.TrySample();
+            long tNs = Utils.GetCurrentTimestamp();
+            ulong fp = 14695981039346656037UL;
+            fp = MixContentFp(fp, (long)BodyModeValue);
+            fp = MixContentFp(fp, source.PicoInRobotFrame ? 1L : 0L);
+
+            // Robot-frame Body already went UnityLH→OpenXR→robot + yaml pipeline.
+            bool bodyAlreadyRobot = source.PicoInRobotFrame;
+            FillJointArrayJson(
+                ref _bodyTrackingJson,
+                source.PicoPoses,
+                source.PicoValid,
+                BodyJointMap.PicoRoleCount,
+                tNs,
+                ref fp,
+                omitVaWva: false,
+                convertHandedness: !bodyAlreadyRobot);
+            _bodyTrackingJson["len"] = BodyJointMap.PicoRoleCount;
+            _bodyTrackingJson["source"] = bodyAlreadyRobot ? "pico24_meta" : "pico24";
+            _bodyTrackingJson["frame"] = bodyAlreadyRobot ? "robot" : "openxr";
+            if (_bodyTrackingJson.ContainsKey("jointSet"))
+            {
+                _bodyTrackingJson.Remove("jointSet");
+            }
+
+            if (source.FootprintValid)
+            {
+                var fpPose = source.FootprintPose;
+                // Footprint is already robot-frame yaw-only.
+                _bodyFootprintJson["p"] = GetPoseStr(fpPose.position, fpPose.rotation);
+                _bodyFootprintJson["v"] = 1;
+                _bodyFootprintJson["source"] = "meta_bridge";
+                _bodyFootprintJson["variant"] = source.FootprintVariant ?? "";
+                fp = MixPoseContentFp(fp, fpPose.position, fpPose.rotation);
+            }
+            else if (_bodyFootprintJson.ContainsKey("v"))
+            {
+                _bodyFootprintJson["v"] = 0;
+                _bodyFootprintJson["p"] = IdentityPoseStr;
+            }
+
+            return fp;
+        }
+
+        private void FillJointArrayJson(
+            ref JsonData root,
+            Pose[] poses,
+            bool[] valid,
+            int count,
+            long tNs,
+            ref ulong fp,
+            bool omitVaWva = false,
+            bool convertHandedness = true)
+        {
+            JsonData joints;
+            if (root.ContainsKey("joints"))
+            {
+                joints = root["joints"];
+            }
+            else
+            {
+                joints = new JsonData();
+                joints.SetJsonType(JsonType.Array);
+                root["joints"] = joints;
+            }
+
+            // Shrink leftover longer arrays when joint count decreases.
+            while (joints.Count > count)
+            {
+                joints.Remove(joints[joints.Count - 1]);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                JsonData joint;
+                if (i < joints.Count)
+                {
+                    joint = joints[i];
+                }
+                else
+                {
+                    joint = new JsonData();
+                    joints.Add(joint);
+                }
+
+                if (valid != null && i < valid.Length && valid[i] &&
+                    poses != null && i < poses.Length)
+                {
+                    var position = poses[i].position;
+                    var rotation = poses[i].rotation;
+                    if (convertHandedness)
+                    {
+                        ConvertHandedness(ref position, ref rotation);
+                    }
+
+                    joint["p"] = GetPoseStr(position, rotation);
+                    joint["v"] = 1;
+                    fp = MixPoseContentFp(fp, position, rotation);
+                }
+                else
+                {
+                    joint["p"] = IdentityPoseStr;
+                    joint["v"] = 0;
+                    fp = MixContentFp(fp, 0L);
+                }
+
+                joint["t"] = tNs;
+                joint["i"] = i;
+                if (omitVaWva)
+                {
+                    if (joint.ContainsKey("va"))
+                    {
+                        joint.Remove("va");
+                    }
+
+                    if (joint.ContainsKey("wva"))
+                    {
+                        joint.Remove("wva");
+                    }
+                }
+                else
+                {
+                    joint["va"] = ZeroVaWvaStr;
+                    joint["wva"] = ZeroVaWvaStr;
+                }
+            }
         }
 
         private void MaybeLogGateStats()
@@ -289,7 +624,7 @@ namespace Robot
             Debug.Log(
                 $"[TrackingGate] samples={_gateSamples / dt:F0}/s publish={_gatePublishes / dt:F0}/s " +
                 $"skip={_gateSkips / dt:F0}/s handAttach={_gateHandAttached / dt:F0}/s " +
-                $"(Hand cap {HandSampleHz:F0}Hz; omit unchanged Head/Controller)");
+                $"(teleopHz={TeleopSendHz}; omit unchanged Head/Controller)");
             _gateSamples = 0;
             _gatePublishes = 0;
             _gateSkips = 0;
@@ -397,6 +732,23 @@ namespace Robot
             return fp;
         }
 
+        /// <summary>
+        /// Main-thread only. High-rate teleop skips <see cref="Get"/>, so call this each
+        /// frame while the Immediate sampler owns Head/Controller publishing.
+        /// </summary>
+        public void PollControllerValidEdgesForHighRate()
+        {
+            if (!ControllerOn || questTrackingDataSource == null)
+            {
+                return;
+            }
+
+            HandleControllerValidEdge(
+                Handedness.Left, questTrackingDataSource.IsControllerActive(Handedness.Left));
+            HandleControllerValidEdge(
+                Handedness.Right, questTrackingDataSource.IsControllerActive(Handedness.Right));
+        }
+
         private void HandleControllerValidEdge(Handedness handedness, bool valid)
         {
             bool isLeft = handedness == Handedness.Left;
@@ -406,23 +758,59 @@ namespace Robot
                 if (isLeft)
                 {
                     _hadValidLeftController = valid;
+                    _leftValidCandidate = valid;
+                    _leftValidCandidateSince = Time.unscaledTime;
                     _leftValidStateInited = true;
                 }
                 else
                 {
                     _hadValidRightController = valid;
+                    _rightValidCandidate = valid;
+                    _rightValidCandidateSince = Time.unscaledTime;
                     _rightValidStateInited = true;
                 }
 
                 return;
             }
 
-            bool wasValid = isLeft ? _hadValidLeftController : _hadValidRightController;
-            if (wasValid != valid)
+            // Debounce raw valid so Immediate flicker does not spam gate reset / haptic.
+            if (isLeft)
             {
-                // Force a Tracking packet on lose/regain so PC drops or refreshes that side.
-                ResetPublishGate();
+                if (valid != _leftValidCandidate)
+                {
+                    _leftValidCandidate = valid;
+                    _leftValidCandidateSince = Time.unscaledTime;
+                    return;
+                }
+
+                if (Time.unscaledTime - _leftValidCandidateSince < ControllerValidDebounceSeconds)
+                {
+                    return;
+                }
             }
+            else
+            {
+                if (valid != _rightValidCandidate)
+                {
+                    _rightValidCandidate = valid;
+                    _rightValidCandidateSince = Time.unscaledTime;
+                    return;
+                }
+
+                if (Time.unscaledTime - _rightValidCandidateSince < ControllerValidDebounceSeconds)
+                {
+                    return;
+                }
+            }
+
+            bool wasValid = isLeft ? _hadValidLeftController : _hadValidRightController;
+            if (wasValid == valid)
+            {
+                return;
+            }
+
+            // Force a Tracking packet on lose/regain so PC drops or refreshes that side.
+            ResetPublishGate();
 
             if (!wasValid && valid && questTrackingDataSource != null)
             {
@@ -751,11 +1139,167 @@ namespace Robot
                    rotation.w.ToString("R");
         }
 
+        /// <summary>
+        /// Thread-safe Tracking.value JSON from the high-rate Immediate sampler.
+        /// Attaches last main-thread Hand/Body snapshots when available so they keep
+        /// publishing at TeleopSendHz (unique still ≤ display / IOBT).
+        /// </summary>
+        public bool TryBuildHighRateTrackingJson(out string trackingValueJson)
+        {
+            trackingValueJson = null;
+            var sampler = QuestHighRateTrackingSampler.Instance;
+            if (sampler == null ||
+                !sampler.TryCopySnapshot(out QuestHighRateTrackingSampler.HighRatePoseSnapshot snap))
+            {
+                return false;
+            }
+
+            if (!HeadOn && !ControllerOn)
+            {
+                return false;
+            }
+
+            string handJson = null;
+            string bodyJson = null;
+            string bodyFootprintJson = null;
+            bool attachHand;
+            bool attachBody;
+            lock (_handBodyCacheLock)
+            {
+                attachHand = HandTrackingOn && _highRateHandReady && !string.IsNullOrEmpty(_highRateHandJson);
+                attachBody = BodyModeValue != BodyMode.None && _highRateBodyReady &&
+                             !string.IsNullOrEmpty(_highRateBodyJson);
+                if (attachHand)
+                {
+                    handJson = _highRateHandJson;
+                }
+
+                if (attachBody)
+                {
+                    bodyJson = _highRateBodyJson;
+                    bodyFootprintJson = _highRateBodyFootprintJson;
+                }
+            }
+
+            try
+            {
+                var total = new JsonData();
+                total.SetJsonType(JsonType.Object);
+                total["predictTime"] = Time.realtimeSinceStartupAsDouble * 1e6;
+                total["timeStampNs"] = Utils.GetCurrentTimestamp();
+                total["Input"] = snap.InputDevice;
+
+                var appState = new JsonData();
+                appState.SetJsonType(JsonType.Object);
+                appState["focus"] = snap.AppFocused;
+                total["appState"] = appState;
+
+                if (HeadOn)
+                {
+                    var head = new JsonData();
+                    head.SetJsonType(JsonType.Object);
+                    if (snap.HeadValid)
+                    {
+                        Vector3 p = snap.Head.position;
+                        Quaternion r = snap.Head.rotation;
+                        ConvertHandedness(ref p, ref r);
+                        head["pose"] = GetPoseStr(p, r);
+                        head["status"] = 3;
+                    }
+                    else
+                    {
+                        head["status"] = 0;
+                    }
+
+                    total["Head"] = head;
+                }
+
+                if (ControllerOn)
+                {
+                    var controller = new JsonData();
+                    controller.SetJsonType(JsonType.Object);
+                    if (snap.LeftValid)
+                    {
+                        controller["left"] = BuildHighRateControllerSide(snap.Left, snap.LeftInput);
+                    }
+
+                    if (snap.RightValid)
+                    {
+                        controller["right"] = BuildHighRateControllerSide(snap.Right, snap.RightInput);
+                    }
+
+                    total["Controller"] = controller;
+                }
+
+                if (attachHand)
+                {
+                    total["Hand"] = JsonMapper.ToObject(handJson);
+                }
+
+                if (attachBody)
+                {
+                    total["Body"] = JsonMapper.ToObject(bodyJson);
+                    if (!string.IsNullOrEmpty(bodyFootprintJson))
+                    {
+                        total["BodyFootprint"] = JsonMapper.ToObject(bodyFootprintJson);
+                    }
+                }
+
+                trackingValueJson = total.ToJson();
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning("[TrackingData] TryBuildHighRateTrackingJson failed: " + e.Message);
+                return false;
+            }
+        }
+
+        private JsonData BuildHighRateControllerSide(
+            Pose pose, QuestHighRateTrackingSampler.ControllerInputSnapshot input)
+        {
+            var json = new JsonData();
+            json.SetJsonType(JsonType.Object);
+            json["axisX"] = input.AxisX;
+            json["axisY"] = input.AxisY;
+            json["axisClick"] = input.AxisClick;
+            json["grip"] = input.Grip;
+            json["trigger"] = input.Trigger;
+            json["primaryButton"] = input.PrimaryButton;
+            json["secondaryButton"] = input.SecondaryButton;
+            json["menuButton"] = input.MenuButton;
+
+            Vector3 p = pose.position;
+            Quaternion r = pose.rotation;
+            ConvertHandedness(ref p, ref r);
+            json["pose"] = GetPoseStr(p, r);
+            return json;
+        }
+
         public enum HandMode
         {
             Non = 0,
             Controller = 1,
             Hand = 2
+        }
+
+        /// <summary>
+        /// Meta body tracking mode. Dropdown: None / Upper / Full.
+        /// Body JSON is always Pico-mapped 24 (<c>source=pico24</c>).
+        /// </summary>
+        public enum BodyMode
+        {
+            None = 0,
+            Upper = 1,
+            Full = 2
+        }
+
+        /// <summary>Obsolete alias for <see cref="BodyMode"/> (dropdown indices).</summary>
+        public enum TrackingType
+        {
+            None = 0,
+            Upper = 1,
+            Full = 2
         }
     }
 }
