@@ -43,6 +43,12 @@ public static class BodyJointMap
     public static string FootprintXyRemap { get; private set; } = "rot90";
     public static float FootprintYawOffsetDeg { get; private set; }
     public static Vector3 FootprintOffsetXyz { get; private set; }
+    /// <summary>Latch world-root H0 after settle; freeze xy/yaw/(z) and write back drivers for PC.</summary>
+    public static bool FootprintFreezeWorldRoot { get; private set; }
+    /// <summary>Seconds of valid pelvis+ankles+feet before latching H0.</summary>
+    public static float FootprintFreezeLatchSec { get; private set; } = 0.4f;
+    /// <summary>When true, H0.z stays at latch value (no foot-bob).</summary>
+    public static bool FootprintFreezeLockZ { get; private set; } = true;
 
     public static IReadOnlyList<Entry> Entries
     {
@@ -162,7 +168,15 @@ public static class BodyJointMap
                 " dropRoll=" + WaistApplyDropRoll +
                 " robotFit=" + RobotFitEnable +
                 " armYaw=" + RobotFitArmYawOffsetDeg +
+<<<<<<< HEAD
                 " xyRemap=" + FootprintXyRemap);
+=======
+                " xyRemap=" + FootprintXyRemap +
+                " yawOff=" + FootprintYawOffsetDeg +
+                " fpFreeze=" + FootprintFreezeWorldRoot +
+                " latchSec=" + FootprintFreezeLatchSec +
+                " lockZ=" + FootprintFreezeLockZ);
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
         }
         catch (Exception ex)
         {
@@ -172,6 +186,147 @@ public static class BodyJointMap
         _loaded = true;
     }
 
+<<<<<<< HEAD
+=======
+    private static bool TryReadFile(string path, out string json)
+    {
+        json = null;
+        try
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return false;
+            }
+
+            json = File.ReadAllText(path);
+            return !string.IsNullOrEmpty(json);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[BodyJointMap] read failed " + path + ": " + ex.Message);
+            return false;
+        }
+    }
+
+    private static bool TryReadStreamingAssets(out string json)
+    {
+        json = null;
+        // Android StreamingAssets may be inside jar; File.Exists often fails.
+        // Prefer UnityWebRequest-style only if needed — on Quest APK, StreamingAssets
+        // is usually extractable via File on newer Unity; fall back silently.
+        try
+        {
+            string path = StreamingAssetsPath;
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            json = File.ReadAllText(path);
+            return !string.IsNullOrEmpty(json);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void ApplyJson(string json)
+    {
+        var root = JsonUtility.FromJson<MapFile>(json);
+        if (root == null)
+        {
+            throw new InvalidOperationException("Failed to parse root.");
+        }
+
+        ApplyFramePipeline = root.applyFramePipeline;
+        ApplyBoneOffsets = root.applyBoneOffsets;
+        WorldAlignRpy = ToVec3(root.worldAlignRpy, Vector3.zero);
+        HandOrientRpyLeft = ToVec3(root.handOrientRpyLeft, Vector3.zero);
+        HandOrientRpyRight = ToVec3(root.handOrientRpyRight, Vector3.zero);
+
+        OrientAlignTorsoRpy = Vector3.zero;
+        OrientAlignLeftRpy = Vector3.zero;
+        OrientAlignRightRpy = Vector3.zero;
+        if (root.orientAlign != null)
+        {
+            OrientAlignTorsoRpy = ToVec3(root.orientAlign.torsoRpy, Vector3.zero);
+            OrientAlignLeftRpy = ToVec3(root.orientAlign.leftRpy, Vector3.zero);
+            OrientAlignRightRpy = ToVec3(root.orientAlign.rightRpy, Vector3.zero);
+        }
+
+        if (root.waist != null)
+        {
+            WaistApplyDropRoll = root.waist.applyDropRoll;
+        }
+
+        if (root.robotFit != null)
+        {
+            var rf = root.robotFit;
+            RobotFitEnable = rf.enable;
+            RobotFitArmYawOffsetDeg = rf.armYawOffsetDeg;
+            RobotFitBodyLengthScale = rf.bodyLengthScale;
+            // Missing JSON field → Unity default 0; treat ≤0 as "unset" → 1.
+            RobotFitHeadHeightScale = rf.headHeightScale > 1e-6f ? rf.headHeightScale : 1f;
+            RobotFitShoulderWidthScale = rf.shoulderWidthScale;
+            RobotFitArmLengthScale = rf.armLengthScale;
+            RobotFitHumanToRobotOffsetXyz = ToVec3(rf.humanToRobotOffsetXyz, Vector3.zero);
+            if (!RobotFitEnable &&
+                (Mathf.Abs(RobotFitArmYawOffsetDeg) > 1e-6f ||
+                 Mathf.Abs(RobotFitBodyLengthScale - 1f) > 1e-6f ||
+                 Mathf.Abs(RobotFitHeadHeightScale - 1f) > 1e-6f ||
+                 Mathf.Abs(RobotFitShoulderWidthScale - 1f) > 1e-6f ||
+                 Mathf.Abs(RobotFitArmLengthScale - 1f) > 1e-6f ||
+                 RobotFitHumanToRobotOffsetXyz.sqrMagnitude > 1e-12f))
+            {
+                RobotFitEnable = true;
+            }
+        }
+
+        if (root.footprint != null)
+        {
+            var fp = root.footprint;
+            FootprintActive = string.IsNullOrEmpty(fp.active) ? "full" : fp.active;
+            FootprintFallback = string.IsNullOrEmpty(fp.fallback) ? "hips" : fp.fallback;
+            FootprintFilterAlpha = fp.filterAlpha;
+            FootprintXyRemap = string.IsNullOrEmpty(fp.xyRemap) ? "identity" : fp.xyRemap;
+            FootprintYawOffsetDeg = fp.yawOffsetDeg;
+            FootprintOffsetXyz = ToVec3(fp.offsetXyz, Vector3.zero);
+            FootprintFreezeWorldRoot = fp.freezeWorldRoot;
+            FootprintFreezeLatchSec = fp.freezeLatchSec > 1e-6f ? fp.freezeLatchSec : 0.4f;
+            FootprintFreezeLockZ = fp.freezeLockZ;
+        }
+
+        Vector3 rough = ToVec3(root.roughAlignRpy, Vector3.zero);
+
+        if (root.entries != null)
+        {
+            foreach (var e in root.entries)
+            {
+                if (e.picoRole < 0 || e.picoRole >= PicoRoleCount)
+                {
+                    continue;
+                }
+
+                Vector3 rpy = e.rotationOffsetRpy != null && e.rotationOffsetRpy.Length == 3
+                    ? new Vector3(e.rotationOffsetRpy[0], e.rotationOffsetRpy[1], e.rotationOffsetRpy[2])
+                    : rough;
+                Vector3 pOff = ToVec3(e.positionOffset, Vector3.zero);
+
+                _byRole[e.picoRole] = new Entry
+                {
+                    PicoRole = e.picoRole,
+                    PicoName = string.IsNullOrEmpty(e.picoName) ? ("role_" + e.picoRole) : e.picoName,
+                    MetaBone = e.metaBone,
+                    RotationOffset = MetaPicoMath.RpyDegToQuat(rpy),
+                    PositionOffset = pOff,
+                    Enabled = e.enabled
+                };
+            }
+        }
+    }
+
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
     /// <summary>
     /// Resolve map bone name for current mode. Upper cannot use FullBody_* (returns false).
     /// Full remaps Body_X → FullBody_X.
@@ -255,6 +410,9 @@ public static class BodyJointMap
         public string xyRemap = "rot90";
         public float yawOffsetDeg;
         public float[] offsetXyz;
+        public bool freezeWorldRoot;
+        public float freezeLatchSec = 0.4f;
+        public bool freezeLockZ = true;
     }
 
     [Serializable]

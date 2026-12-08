@@ -18,9 +18,18 @@
     "active": "full",
     "fallback": "hips",
     "filterAlpha": 0.1,
+<<<<<<< HEAD
     "xyRemap": "rot90",
     "yawOffsetDeg": 0.0,
     "offsetXyz": [0.0, 0.0, 0.0]
+=======
+    "xyRemap": "identity",
+    "yawOffsetDeg": 90.0,
+    "offsetXyz": [0.0, 0.0, 0.0],
+    "freezeWorldRoot": true,
+    "freezeLatchSec": 0.4,
+    "freezeLockZ": true
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
   },
   "entries": [
     { "picoRole": 0,  "picoName": "pelvis",         "metaBone": "Body_Hips",              "metaBoneIdx": 1,  "enabled": true },

@@ -118,10 +118,16 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
             MetaPicoBodyFramePipeline.ResetFootprintFilter();
+<<<<<<< HEAD
+=======
+            MetaPicoBodyFramePipeline.ResetFootprintFreeze();
+            ResetCoreBadTimer();
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
             return true;
         }
 
         MetaPicoBodyFramePipeline.ResetFootprintFilter();
+        MetaPicoBodyFramePipeline.ResetFootprintFreeze();
 
         var jointSet = mode == TrackingData.BodyMode.Full
             ? OVRPlugin.BodyJointSet.FullBody
@@ -189,7 +195,15 @@ public class QuestBodyTrackingSource : MonoBehaviour
         }
 
         _statusMessage = "OK " + _mode + " pico=" + picoValid + "/24" +
+<<<<<<< HEAD
                          (fitted ? " trackerFit" : "");
+=======
+                         (_picoInRobotFrame ? " robotFrame" :
+                             (boneAligned ? " trackerFit" : "")) +
+                         (_footprintValid ? (" fp=" + _footprintVariant) : "") +
+                         (MetaPicoBodyFramePipeline.FootprintFreezeLatched ? " fpFreeze" : "") +
+                         (_rejectCountFrame > 0 ? (" rej=" + _rejectCountFrame) : "");
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
         return true;
     }
 

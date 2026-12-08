@@ -32,11 +32,30 @@ Edit: [`Assets/Resources/BodyJointMap.json`](../Assets/Resources/BodyJointMap.js
 
 ### `xy_remap` 含义（易错）
 
+<<<<<<< HEAD
 - **只重映射 footprint H 的平面位置** `(x,y)`，**不改** H 朝向、不改各骨相对几何。
 - 然后把同一 `Δ=(H'−H).xy` **加到整架所有关节**（相对骨段不变）。
 - **禁止**对每个关节各自做 `M(p)`（绕世界原点拧骨架）。
 - `rot90`：`(x,y)→(-y,x)` — 朝向已对、底盘前后/左右轴反了时用。
 - 其它：`identity` / `neg_yx` / `neg_xy` / `swap_xy` / `rot_neg90`。
+=======
+| JSON | yaml | 当前真值 |
+|------|------|----------|
+| `worldAlignRpy` | `_world_align_rpy` | **App `[0,0,0]`**（B）；桥 yaml 仍可能 `[-90,90,0]`（A） |
+| `entries[].rotationOffsetRpy` | joints/waist | torso/arm `[0,180,0]` |
+| `handOrientRpyLeft/Right` | `hand_orient_rpy_*` | `[90,0,-90]` / `[90,0,90]` |
+| `orientAlign.torso/left/rightRpy` | —（App） | **骨系右乘**零位（`R'=R·R_off`）；跳过踝/足。手臂已调：`left[90,90,0]` / `right[-90,90,0]`。躯干默认 **`[0,0,-90]`**（因槽上已有 `Ry180`，等价于曾看对的世界 `Rz(+90)`；不是 +90）。**`torsoRpy.x`（roll）在 ATM 无效**：头/腰经 `dropRoll` 会清 roll，只看 path_b 才看得到；ATM 俯仰请拧 **y/z** |
+| `robotFit.armYawOffsetDeg` | `arm_yaw_offset_deg` | **`0`** |
+| `robotFit.bodyLengthScale` | 同名 | 腰高：pelvis→spine3（当前约 `1.4`） |
+| `robotFit.headHeightScale` | —（App） | **仅颈长** spine3→head；默认 `1`；头偏高拧低（如 `0.85`），**不动腰** |
+| `robotFit.shoulder/arm scale` / offset | 同名 | `1.25/1.4`，z=`0.15` |
+| `waist.applyDropRoll` | `apply_drop_roll` | `false` |
+| `footprint.xyRemap` | `xy_remap` | `identity` |
+| `footprint.yawOffsetDeg` | `yaw_offset_deg` | **App B：`+90`**（只左乘踝/足朝向 → PC 推 H）。桥 A 仍常为 `-90` 只拧 H。B 若 ATM **前后反**，先对调 ±90（差 180°）；看 path_b 品红 H 箭头是否与机头同向 |
+| `footprint.freezeWorldRoot` | —（App） | **`true`**：body 开后稳定 `freezeLatchSec`（默认 0.4s）锁存世界根 **H₀**；回写 pelvis xy / 双足 z / 双踝 yaw，使 PC `HumanFootprintEstimator` 重估 ≈ H₀。头/手槽不改。进场须**正面朝机**（App 无机器人 TF；靠 yawOffset + 朝向） |
+| `footprint.freezeLockZ` | —（App） | **`true`**：H₀.z 锁存后不变（抑足底估计上下晃） |
+| `applyFramePipeline` | — | **`false`** |
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
 
 ### ATM 注意
 
@@ -174,6 +193,7 @@ python3 debug/body_rviz_node.py --labels --no-pico
 
 ## Dropdown / toggles
 
+<<<<<<< HEAD
 | UI | Meta API | Output |
 |----|----------|--------|
 | None | StopBodyTracking | no `Body` key |
@@ -181,6 +201,23 @@ python3 debug/body_rviz_node.py --labels --no-pico
 | Full-body | `StartBodyTracking2(FullBody)` | Pico 24 (default) |
 | High Acc | `RequestBodyTrackingFidelity(High/Low)` | fidelity only |
 | **Meta Raw** | (same IOBT sample) | `Body` stays Pico **24**; also `BodyMeta` = Meta **70/84** (`source=meta_raw`) |
+=======
+| 现象 | 拧哪个键 |
+|------|----------|
+| path_b 绕 X 点头、atm_preview 几乎不动 | 拧 `orientAlign.torsoRpy` 的 **y/z**（默认 z=−90）；`.x` 被 ATM dropRoll 清掉属正常 |
+| 手对、头腰不对且 torso=0 | 头腰不能照抄手臂角度；先试 torso `[0,0,-90]`（Ry180 共轭） |
+| 预览位移比头显「大很多」 | App 已 `robotFit` scale；预览/ATM Meta 保持 scale=1；对拍时可暂把 json 里 scale 调 `1` |
+| 前后反 | `footprint.yawOffsetDeg` ±90 |
+| ATM 参考臂长 ~1e27 / spine3 天文数字 | App 已拒无 `PositionValid` 与 `|p|>10m`；pelvis/spine3 持续坏 ~1.5s 自动重启 IOBT（冷却 5s）。需重装含该逻辑的 APK；logcat `reject` / `Auto-restart IOBT` |
+| 晃头显时 ATM 末端大漂、增量模式却稳 | 估身 footprint 当 H 在漂。开 `freezeWorldRoot`；logcat `FootprintFreeze latched`；晃头时 `/teleop/human_footprint_pose` 应几乎不动。进场前正面朝机 |
+
+### 冻结 H₀ 验证
+
+1. 重装含 freeze 的 APK；json 默认 `freezeWorldRoot=true`  
+2. 开 body，正面朝机，等 ~0.4s → logcat `FootprintFreeze latched H0=...`  
+3. 晃头显：`ros2 topic echo /teleop/human_footprint_pose --once` 多次，xy/yaw/z 基本不变  
+4. case 30→4：臂/头不应再随晃头大幅漂；关 body 再开会重新锁存  
+>>>>>>> fce054a (修改参考点为世界根而不是Hips)
 
 ### Meta Raw (temporary / calibration)
 
