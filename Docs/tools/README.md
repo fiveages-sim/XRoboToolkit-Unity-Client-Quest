@@ -16,7 +16,8 @@ Docs/tools/push_body_joint_map.sh
 拧**零位轴**（骨系右乘）：手臂用 `left/rightRpy`；头腰用 `torsoRpy`，默认 **`[0,0,-90]`**（已有骨 `Ry180` 时对应世界 `Rz+90`）。ATM 下改 `.x` 无效（dropRoll）。不要改回世界左乘。  
 
 拧位移幅度：临时把 `robotFit.*_scale` 调到 `1` 再对拍 atm_preview（避免 App scale 视觉偏大）。  
-头偏高、腰已对：只拧 `robotFit.headHeightScale`（&lt;1 降头，不动腰）；需含该字段的 APK 一次。
+头偏高、腰已对：只拧 `robotFit.headHeightScale`（&lt;1 降头，不动腰）；需含该字段的 APK 一次。  
+晃头末端漂：`footprint.freezeWorldRoot=true`（默认开）；进场正面朝机；logcat `FootprintFreeze latched`。关 freeze 可热加载。**新字段需重装 APK 一次。**
 
 ## `viz_path_b_pre_atm.py` + `run_path_b_atm_preview.sh`
 

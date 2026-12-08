@@ -60,6 +60,8 @@ App：[`Assets/Resources/BodyJointMap.json`](../Assets/Resources/BodyJointMap.js
 | `waist.applyDropRoll` | `apply_drop_roll` | `false` |
 | `footprint.xyRemap` | `xy_remap` | `identity` |
 | `footprint.yawOffsetDeg` | `yaw_offset_deg` | **App B：`+90`**（只左乘踝/足朝向 → PC 推 H）。桥 A 仍常为 `-90` 只拧 H。B 若 ATM **前后反**，先对调 ±90（差 180°）；看 path_b 品红 H 箭头是否与机头同向 |
+| `footprint.freezeWorldRoot` | —（App） | **`true`**：body 开后稳定 `freezeLatchSec`（默认 0.4s）锁存世界根 **H₀**；回写 pelvis xy / 双足 z / 双踝 yaw，使 PC `HumanFootprintEstimator` 重估 ≈ H₀。头/手槽不改。进场须**正面朝机**（App 无机器人 TF；靠 yawOffset + 朝向） |
+| `footprint.freezeLockZ` | —（App） | **`true`**：H₀.z 锁存后不变（抑足底估计上下晃） |
 | `applyFramePipeline` | — | **`false`** |
 
 ATM Meta 机：`body_*_scale=1`，`human_to_robot_offset=[0,0,0]`。
@@ -145,6 +147,15 @@ logcat：`[BodyJointMap] loaded from override:...` / `[BodyJointMapHotReload] re
 | 手对、头腰不对且 torso=0 | 头腰不能照抄手臂角度；先试 torso `[0,0,-90]`（Ry180 共轭） |
 | 预览位移比头显「大很多」 | App 已 `robotFit` scale；预览/ATM Meta 保持 scale=1；对拍时可暂把 json 里 scale 调 `1` |
 | 前后反 | `footprint.yawOffsetDeg` ±90 |
+| ATM 参考臂长 ~1e27 / spine3 天文数字 | App 已拒无 `PositionValid` 与 `|p|>10m`；pelvis/spine3 持续坏 ~1.5s 自动重启 IOBT（冷却 5s）。需重装含该逻辑的 APK；logcat `reject` / `Auto-restart IOBT` |
+| 晃头显时 ATM 末端大漂、增量模式却稳 | 估身 footprint 当 H 在漂。开 `freezeWorldRoot`；logcat `FootprintFreeze latched`；晃头时 `/teleop/human_footprint_pose` 应几乎不动。进场前正面朝机 |
+
+### 冻结 H₀ 验证
+
+1. 重装含 freeze 的 APK；json 默认 `freezeWorldRoot=true`  
+2. 开 body，正面朝机，等 ~0.4s → logcat `FootprintFreeze latched H0=...`  
+3. 晃头显：`ros2 topic echo /teleop/human_footprint_pose --once` 多次，xy/yaw/z 基本不变  
+4. case 30→4：臂/头不应再随晃头大幅漂；关 body 再开会重新锁存  
 
 ## 名表易错
 

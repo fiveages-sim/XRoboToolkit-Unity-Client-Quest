@@ -83,6 +83,12 @@ public static class BodyJointMap
     public static string FootprintXyRemap { get; private set; } = "identity";
     public static float FootprintYawOffsetDeg { get; private set; }
     public static Vector3 FootprintOffsetXyz { get; private set; }
+    /// <summary>Latch world-root H0 after settle; freeze xy/yaw/(z) and write back drivers for PC.</summary>
+    public static bool FootprintFreezeWorldRoot { get; private set; }
+    /// <summary>Seconds of valid pelvis+ankles+feet before latching H0.</summary>
+    public static float FootprintFreezeLatchSec { get; private set; } = 0.4f;
+    /// <summary>When true, H0.z stays at latch value (no foot-bob).</summary>
+    public static bool FootprintFreezeLockZ { get; private set; } = true;
 
     public static bool HasWorldAlign => WorldAlignRpy.sqrMagnitude > 1e-8f;
     public static bool HasHandOrient =>
@@ -191,7 +197,10 @@ public static class BodyJointMap
                 " offset=" + RobotFitHumanToRobotOffsetXyz +
                 " armYaw=" + RobotFitArmYawOffsetDeg +
                 " xyRemap=" + FootprintXyRemap +
-                " yawOff=" + FootprintYawOffsetDeg);
+                " yawOff=" + FootprintYawOffsetDeg +
+                " fpFreeze=" + FootprintFreezeWorldRoot +
+                " latchSec=" + FootprintFreezeLatchSec +
+                " lockZ=" + FootprintFreezeLockZ);
         }
         catch (Exception ex)
         {
@@ -306,6 +315,9 @@ public static class BodyJointMap
             FootprintXyRemap = string.IsNullOrEmpty(fp.xyRemap) ? "identity" : fp.xyRemap;
             FootprintYawOffsetDeg = fp.yawOffsetDeg;
             FootprintOffsetXyz = ToVec3(fp.offsetXyz, Vector3.zero);
+            FootprintFreezeWorldRoot = fp.freezeWorldRoot;
+            FootprintFreezeLatchSec = fp.freezeLatchSec > 1e-6f ? fp.freezeLatchSec : 0.4f;
+            FootprintFreezeLockZ = fp.freezeLockZ;
         }
 
         Vector3 rough = ToVec3(root.roughAlignRpy, Vector3.zero);
@@ -434,6 +446,9 @@ public static class BodyJointMap
         public string xyRemap = "rot90";
         public float yawOffsetDeg;
         public float[] offsetXyz;
+        public bool freezeWorldRoot;
+        public float freezeLatchSec = 0.4f;
+        public bool freezeLockZ = true;
     }
 
     [Serializable]

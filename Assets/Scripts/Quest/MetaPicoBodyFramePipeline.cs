@@ -34,10 +34,31 @@ public static class MetaPicoBodyFramePipeline
 
     private static FpFilter _fpFilter;
 
+    private static bool _fpFreezeLatched;
+    private static Vector3 _h0Pos;
+    private static float _h0Yaw;
+    private static float _fpFreezeGoodSince = -1f;
+
     public static void ResetFootprintFilter()
     {
         _fpFilter = default;
     }
+
+    /// <summary>Clear latched world-root H0 (body tracking stop / IOBT restart).</summary>
+    public static void ResetFootprintFreeze()
+    {
+        if (_fpFreezeLatched)
+        {
+            Debug.Log("[QuestBodyTracking] FootprintFreeze cleared");
+        }
+
+        _fpFreezeLatched = false;
+        _h0Pos = Vector3.zero;
+        _h0Yaw = 0f;
+        _fpFreezeGoodSince = -1f;
+    }
+
+    public static bool FootprintFreezeLatched => _fpFreezeLatched;
 
     /// <summary>
     /// Tracker-safe bake matching bridge <c>meta_to_pico24_openxr</c> +
@@ -52,11 +73,18 @@ public static class MetaPicoBodyFramePipeline
         BodyJointMap.EnsureLoaded();
         string remap = (BodyJointMap.FootprintXyRemap ?? "identity").Trim().ToLowerInvariant();
         bool wantXyRemap = remap.Length > 0 && remap != "identity" && remap != "none";
+        bool freezeRoot = BodyJointMap.FootprintFreezeWorldRoot;
         if (!BodyJointMap.ApplyBoneOffsets && !BodyJointMap.RobotFitEnable &&
             !wantXyRemap && !BodyJointMap.HasWorldAlign && !BodyJointMap.HasHandOrient &&
-            !BodyJointMap.HasOrientAlign && !BodyJointMap.HasFootprintYawOffset)
+            !BodyJointMap.HasOrientAlign && !BodyJointMap.HasFootprintYawOffset &&
+            !freezeRoot)
         {
             return false;
+        }
+
+        if (!freezeRoot && _fpFreezeLatched)
+        {
+            ResetFootprintFreeze();
         }
 
         // 1) Bridge wire order (must stay in OpenXR until bone offsets done):
@@ -120,13 +148,23 @@ public static class MetaPicoBodyFramePipeline
             }
         }
 
-        // 3) robot_fit H = pelvis xy / z=0 / pelvis yaw — match bridge apply_wire_bridge_post.
+        // 3) robot_fit about latched H0 when freeze is active; else pelvis (bridge).
         if (BodyJointMap.RobotFitEnable && RoleValid(valid, 0))
         {
-            Vector3 pel = poses[0].position;
-            Vector3 hPos = new Vector3(pel.x, pel.y, 0f);
-            float hYaw = MetaPicoMath.YawOf(poses[0].rotation);
-            ApplyRobotFit(poses, valid, hPos, hYaw);
+            if (freezeRoot && _fpFreezeLatched)
+            {
+                ApplyRobotFit(
+                    poses, valid,
+                    new Vector3(_h0Pos.x, _h0Pos.y, 0f),
+                    _h0Yaw);
+            }
+            else
+            {
+                Vector3 pel = poses[0].position;
+                Vector3 hPos = new Vector3(pel.x, pel.y, 0f);
+                float hYaw = MetaPicoMath.YawOf(poses[0].rotation);
+                ApplyRobotFit(poses, valid, hPos, hYaw);
+            }
         }
 
         // 3b) Per-hand local orient (bridge hand_orient_rpy_*), after fit.
@@ -144,10 +182,13 @@ public static class MetaPicoBodyFramePipeline
             ApplyOrientAlignLocal(poses, valid);
         }
 
-        // 3d) Bridge footprint.yaw_offset_deg without touching fa-py:
-        //     only left-multiply Rz on ankle/foot rotations (xyz unchanged).
-        //     PC HumanFootprint uses ankle +X → H yaw picks up the same offset.
-        if (BodyJointMap.HasFootprintYawOffset)
+        // 3d) Freeze world-root H0 (write back pelvis/feet/ankles for PC estimator),
+        //     or bake yaw_offset into ankles when freeze is off.
+        if (freezeRoot)
+        {
+            ApplyFootprintWorldRootFreeze(poses, valid);
+        }
+        else if (BodyJointMap.HasFootprintYawOffset)
         {
             BakeFootprintYawOffsetIntoAnkleOrients(poses, valid, BodyJointMap.FootprintYawOffsetDeg);
         }
@@ -243,6 +284,150 @@ public static class MetaPicoBodyFramePipeline
         }
     }
 
+    /// <summary>
+    /// Latch H0 after settle; write pelvis xy / feet z / ankle yaw so PC
+    /// <c>HumanFootprintEstimator</c> reconstructs the same root. Head/hands untouched.
+    /// </summary>
+    private static void ApplyFootprintWorldRootFreeze(Pose[] poses, bool[] valid)
+    {
+        bool driversOk = FootprintDriversReady(valid);
+        if (!_fpFreezeLatched)
+        {
+            // Bake offset into live ankles before sampling H (same as non-freeze path).
+            if (BodyJointMap.HasFootprintYawOffset)
+            {
+                BakeFootprintYawOffsetIntoAnkleOrients(
+                    poses, valid, BodyJointMap.FootprintYawOffsetDeg);
+            }
+
+            if (!driversOk)
+            {
+                _fpFreezeGoodSince = -1f;
+                return;
+            }
+
+            Vector3 pos;
+            float yaw;
+            bool gotH =
+                TryFootprintVariant(
+                    poses, valid, BodyJointMap.FootprintActive, out pos, out yaw) ||
+                TryFootprintVariant(
+                    poses, valid, BodyJointMap.FootprintFallback, out pos, out yaw);
+            if (!gotH)
+            {
+                _fpFreezeGoodSince = -1f;
+                return;
+            }
+
+            // Variant yaw already matches baked ankles; do not add yawOffset again.
+            UpdateFootprintFreezeLatch(pos, yaw, true);
+            if (!_fpFreezeLatched)
+            {
+                return;
+            }
+        }
+
+        WriteBackFootprintDrivers(poses, valid, _h0Pos, _h0Yaw);
+    }
+
+    private static void UpdateFootprintFreezeLatch(Vector3 pos, float yawRad, bool driversOk)
+    {
+        if (_fpFreezeLatched)
+        {
+            return;
+        }
+
+        if (!driversOk)
+        {
+            _fpFreezeGoodSince = -1f;
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        if (_fpFreezeGoodSince < 0f)
+        {
+            _fpFreezeGoodSince = now;
+            return;
+        }
+
+        float need = Mathf.Max(0.05f, BodyJointMap.FootprintFreezeLatchSec);
+        if (now - _fpFreezeGoodSince < need)
+        {
+            return;
+        }
+
+        _h0Pos = pos;
+        _h0Yaw = yawRad;
+        _fpFreezeLatched = true;
+        _fpFreezeGoodSince = -1f;
+        Debug.Log(
+            "[QuestBodyTracking] FootprintFreeze latched H0 xy=(" +
+            _h0Pos.x.ToString("F3") + "," + _h0Pos.y.ToString("F3") +
+            ") z=" + _h0Pos.z.ToString("F3") +
+            " yawDeg=" + (_h0Yaw * Mathf.Rad2Deg).ToString("F1") +
+            " lockZ=" + BodyJointMap.FootprintFreezeLockZ);
+    }
+
+    private static bool FootprintDriversReady(bool[] valid)
+    {
+        // PC estimator needs pelvis + both ankles + both feet.
+        return RoleValid(valid, 0) &&
+               RoleValid(valid, 7) && RoleValid(valid, 8) &&
+               RoleValid(valid, 10) && RoleValid(valid, 11);
+    }
+
+    /// <summary>
+    /// Force footprint-driving bones to realize H0 for PC re-estimation.
+    /// Does not modify head/hand/torso slots.
+    /// </summary>
+    private static void WriteBackFootprintDrivers(
+        Pose[] poses, bool[] valid, Vector3 h0Pos, float h0YawRad)
+    {
+        Quaternion yawOnly = MetaPicoMath.YawOnly(h0YawRad);
+
+        if (RoleValid(valid, 0))
+        {
+            var p = poses[0];
+            p.position = new Vector3(h0Pos.x, h0Pos.y, p.position.z);
+            poses[0] = p;
+        }
+
+        float z = h0Pos.z;
+        if (!BodyJointMap.FootprintFreezeLockZ)
+        {
+            // Keep live ground z from feet when lockZ is off.
+            if (RoleValid(valid, 10) && RoleValid(valid, 11))
+            {
+                z = Mathf.Min(poses[10].position.z, poses[11].position.z);
+            }
+        }
+
+        foreach (int role in new[] { 10, 11 })
+        {
+            if (!RoleValid(valid, role))
+            {
+                continue;
+            }
+
+            var p = poses[role];
+            p.position = new Vector3(p.position.x, p.position.y, z);
+            p.rotation = yawOnly;
+            poses[role] = p;
+        }
+
+        foreach (int role in new[] { 7, 8 })
+        {
+            if (!RoleValid(valid, role))
+            {
+                continue;
+            }
+
+            var p = poses[role];
+            p.rotation = yawOnly;
+            poses[role] = p;
+        }
+    }
+
     private static void ApplyHandSide(
         Pose[] poses, bool[] valid, int wrist, int hand, Vector3 rpyDeg)
     {
@@ -319,6 +504,11 @@ public static class MetaPicoBodyFramePipeline
             DropWaistRoll(poses, valid, 9);  // spine3
         }
 
+        if (!BodyJointMap.FootprintFreezeWorldRoot && _fpFreezeLatched)
+        {
+            ResetFootprintFreeze();
+        }
+
         if (TrySynthesizeFootprint(poses, valid, out var fpPos, out var fpYaw, out footprintVariant))
         {
             Vector3 raw = fpPos;
@@ -328,6 +518,18 @@ public static class MetaPicoBodyFramePipeline
             if (Mathf.Abs(dx) > 1e-9f || Mathf.Abs(dy) > 1e-9f)
             {
                 TranslateXy(poses, valid, dx, dy);
+            }
+
+            if (BodyJointMap.FootprintFreezeWorldRoot)
+            {
+                // Synth already applied yawOffset into fpYaw; use that for latch sample.
+                UpdateFootprintFreezeLatch(remapped, fpYaw, FootprintDriversReady(valid));
+                if (_fpFreezeLatched)
+                {
+                    remapped = _h0Pos;
+                    fpYaw = _h0Yaw;
+                    WriteBackFootprintDrivers(poses, valid, _h0Pos, _h0Yaw);
+                }
             }
 
             footprint = new Pose(remapped, MetaPicoMath.YawOnly(fpYaw));

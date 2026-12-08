@@ -153,11 +153,13 @@ public class QuestBodyTrackingSource : MonoBehaviour
             _statusMessage = "Body tracking off";
             ClearPicoSlots();
             MetaPicoBodyFramePipeline.ResetFootprintFilter();
+            MetaPicoBodyFramePipeline.ResetFootprintFreeze();
             ResetCoreBadTimer();
             return true;
         }
 
         MetaPicoBodyFramePipeline.ResetFootprintFilter();
+        MetaPicoBodyFramePipeline.ResetFootprintFreeze();
 
         var jointSet = mode == TrackingData.BodyMode.Full
             ? OVRPlugin.BodyJointSet.FullBody
@@ -256,6 +258,7 @@ public class QuestBodyTrackingSource : MonoBehaviour
                          (_picoInRobotFrame ? " robotFrame" :
                              (boneAligned ? " trackerFit" : "")) +
                          (_footprintValid ? (" fp=" + _footprintVariant) : "") +
+                         (MetaPicoBodyFramePipeline.FootprintFreezeLatched ? " fpFreeze" : "") +
                          (_rejectCountFrame > 0 ? (" rej=" + _rejectCountFrame) : "");
         return true;
     }

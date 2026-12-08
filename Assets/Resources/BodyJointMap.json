@@ -30,7 +30,10 @@
     "filterAlpha": 0.1,
     "xyRemap": "identity",
     "yawOffsetDeg": 90.0,
-    "offsetXyz": [0.0, 0.0, 0.0]
+    "offsetXyz": [0.0, 0.0, 0.0],
+    "freezeWorldRoot": true,
+    "freezeLatchSec": 0.4,
+    "freezeLockZ": true
   },
   "entries": [
     { "picoRole": 0,  "picoName": "pelvis",         "metaBone": "Body_Hips",              "metaBoneIdx": 1,  "rotationOffsetRpy": [0.0, 180.0, 0.0], "enabled": true },
